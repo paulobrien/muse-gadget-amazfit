@@ -126,7 +126,7 @@ test('mic rejected, interrupted, never ready or unavailable', () => {
   const d = rig()
   d.app.main()
   d.rec.emit('START', false)
-  assert.equal(d.state.error, 'Mic unavailable')
+  assert.equal(d.state.error, 'Start rejected')
   d.start()
   d.rec.emit('STOP')
   assert.equal(d.state.error, 'Mic stopped')
@@ -239,4 +239,47 @@ test('a failed stop keeps the original handle for retry instead of opening a sec
   assert.equal(mic.stops, 1)
   assert.equal(d.state.phase, 'idle')
   assert.equal(d.rec, mic)
+})
+
+test('simple recorder without status or events relies on a non-empty, stable file', () => {
+  const d = rig()
+  d.recorder = () => (d.rec = { ...device(), event: undefined, state: undefined })
+  d.app.main()
+  assert.equal(d.state.phase, 'recording')
+  d.advance(700)
+  d.app.main()
+  d.advance(500)
+  assert.equal(d.state.phase, 'saving')
+  d.file = 4000
+  d.advance(200)
+  assert.equal(d.state.phase, 'ready')
+  assert.equal(d.rec.stops, 1)
+})
+
+test('when event registration fails the recorder status still confirms capture', () => {
+  const d = rig()
+  d.recorder = () => (d.rec = { ...device(), addEventListener() { throw Error() } })
+  d.app.main()
+  assert.equal(d.state.phase, 'arming')
+  d.rec.status = 1
+  d.advance(100)
+  assert.equal(d.state.phase, 'recording')
+  d.app.main()
+  d.file = 4000
+  d.rec.status = 0
+  d.advance(500)
+  assert.equal(d.state.phase, 'ready')
+})
+
+test('identify the failing step for real-device diagnostics', () => {
+  const d = rig()
+  d.recorder = () => null
+  d.app.main()
+  assert.equal(d.state.error, 'No recorder')
+  d.recorder = () => ({ ...device(), setFormat() { throw Error() } })
+  d.app.main()
+  assert.equal(d.state.error, 'Opus setup error')
+  d.recorder = () => ({ ...device(), start() { throw Error() } })
+  d.app.main()
+  assert.equal(d.state.error, 'Mic start error')
 })

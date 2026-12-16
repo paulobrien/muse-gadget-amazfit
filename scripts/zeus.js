@@ -18,7 +18,7 @@ try {
     mkdirSync(dirname(join(stage, file)), { recursive: true })
     copyFileSync(join(root, file), join(stage, file))
   }
-  const command = mode === 'build' ? 'zeus build' : 'zeus preview'
+  const command = mode === 'build' ? 'zeus build' : 'zeus preview -t "Amazfit Active 3 Premium"'
   const run = spawnSync(command, { cwd: stage, stdio: 'inherit', shell: true })
   if (run.error) throw run.error
   if (run.status !== 0) throw Error('Zeus ' + mode + ' failed')
