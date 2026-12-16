@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.local/
+.zeus/
+.env*
+*.log
+*.zpk
+*.zab
+*.opus
+*.wav
+*.mp3
+*.pem
+*.key
+*.p12
+.DS_Store

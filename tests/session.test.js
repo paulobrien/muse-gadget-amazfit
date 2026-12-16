@@ -1,0 +1,242 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createSession, LIMIT, URI } from '../lib/session.js'
+
+function device() {
+  const media = {
+    event: { START: 1, STOP: 2, PREPARE: 3, PLAY: 4, COMPLETE: 5, PAUSE: 6 },
+    state: { IDLE: 0, RECORDING: 1 }, source: { FILE: 7 },
+    listeners: {}, starts: 0, stops: 0, status: 0,
+    addEventListener(code, fn) { this.listeners[code] = fn },
+    emit(event, value) { this.listeners[this.event[event]](value) },
+    getStatus() { return this.status },
+    setFormat(codec, options) { this.format = { codec, ...options } },
+    setSource(source, options) { this.input = { source, ...options } },
+    prepare() { this.prepared = true },
+    start() { this.starts++ },
+    stop() { this.stops++ }
+  }
+  return media
+}
+
+function rig() {
+  let ms = 0, interval = null
+  const d = {
+    recorder: () => (d.rec = device()),
+    player: () => (d.play = device()),
+    opus: 23, file: 45,
+    size: () => d.file,
+    erase() { d.file = 0; return true },
+    awake(value) { d.lit = value },
+    now: () => ms,
+    every(fn, delay) { assert.equal(delay, 100); assert.equal(interval, null); interval = fn; return 1 },
+    cancel() { interval = null },
+    advance(amount) {
+      for (let t = 0; t < amount; t += 100) { ms += 100; if (interval) interval() }
+    },
+    active: () => !!interval,
+    start() { d.app.main(); d.rec.emit('START', true) },
+    ready() {
+      d.start()
+      d.advance(1800)
+      d.app.main()
+      d.file = 6000
+      d.rec.emit('STOP')
+      d.advance(200)
+      assert.equal(d.state.phase, 'ready')
+    }
+  }
+  d.app = createSession(d, state => { d.state = state })
+  d.app.open()
+  return d
+}
+
+test('no automatic capture, sweep stale files on entry, stop and replay on demand', () => {
+  const d = rig()
+  assert.equal(d.file, 0)
+  assert.equal(d.rec, undefined)
+  d.ready()
+  assert.deepEqual(d.rec.format, { codec: d.opus, target_file: URI })
+  assert.equal(d.rec.stops, 1)
+  assert.equal(d.state.duration, 1800)
+  assert.equal(d.state.bytes, 6000)
+  assert.equal(d.play, undefined)
+  d.app.main()
+  assert.deepEqual(d.play.input, { source: 7, file: URI })
+  assert.equal(d.play.prepared, true)
+  assert.equal(d.play.starts, 0)
+  d.play.emit('PREPARE', true)
+  d.advance(800)
+  assert.equal(d.state.time, 800)
+  assert.equal(d.play.starts, 1)
+  d.play.emit('COMPLETE')
+  assert.equal(d.lit, false)
+  assert.equal(d.active(), false)
+  d.app.main()
+  d.play.emit('PREPARE', true)
+  d.app.main()
+  assert.equal(d.state.phase, 'ready')
+  assert.equal(d.file, 6000)
+  d.app.remove()
+  assert.equal(d.file, 0)
+  assert.equal(d.state.phase, 'idle')
+})
+
+test('10-second cap, delayed stop and settling file size', () => {
+  const d = rig()
+  d.start()
+  d.rec.status = 1
+  d.advance(LIMIT - 100)
+  assert.equal(d.rec.stops, 0)
+  d.advance(100)
+  assert.equal(d.rec.stops, 1)
+  d.app.main()
+  d.advance(300)
+  assert.equal(d.state.phase, 'saving')
+  d.rec.emit('STOP')
+  d.file = 128
+  d.advance(100)
+  d.file = 8192
+  d.advance(100)
+  assert.equal(d.state.phase, 'saving')
+  d.advance(100)
+  assert.equal(d.state.phase, 'ready')
+  assert.equal(d.state.duration, 10000)
+  assert.equal(d.state.bytes, 8192)
+})
+
+test('recorder IDLE rescues a missing STOP and an empty file times out', () => {
+  const d = rig()
+  d.start()
+  d.advance(700)
+  d.app.main()
+  d.file = 330
+  d.advance(500)
+  assert.equal(d.state.phase, 'ready')
+  d.app.remove()
+  d.start()
+  d.app.main()
+  d.rec.emit('STOP')
+  d.advance(4000)
+  assert.equal(d.state.error, 'No audio saved')
+  assert.equal(d.active(), false)
+})
+
+test('mic rejected, interrupted, never ready or unavailable', () => {
+  const d = rig()
+  d.app.main()
+  d.rec.emit('START', false)
+  assert.equal(d.state.error, 'Mic unavailable')
+  d.start()
+  d.rec.emit('STOP')
+  assert.equal(d.state.error, 'Mic stopped')
+  d.app.main()
+  d.advance(4000)
+  assert.equal(d.state.error, 'Mic timed out')
+  const old = d.rec
+  d.recorder = () => { throw Error('unavailable') }
+  d.app.main()
+  old.emit('START', true)
+  assert.equal(d.state.phase, 'idle')
+  assert.equal(d.active(), false)
+})
+
+test('failed decoder and stream interruptions keep the clip available', () => {
+  const d = rig()
+  d.ready()
+  d.app.main()
+  d.play.emit('PREPARE', false)
+  assert.equal(d.state.error, 'Cannot decode')
+  d.app.main()
+  d.advance(4000)
+  assert.equal(d.state.error, 'Load timed out')
+  d.app.main()
+  d.play.emit('PREPARE', true)
+  d.play.emit('PAUSE')
+  assert.equal(d.state.error, 'Interrupted')
+  d.app.main()
+  d.play.emit('PREPARE', true)
+  d.advance(5000)
+  assert.equal(d.state.error, 'Play timed out')
+  assert.equal(d.file, 6000)
+})
+
+test('cancel before start and ignore stale async callbacks', () => {
+  const d = rig()
+  d.app.main()
+  const stale = d.rec
+  d.app.main()
+  d.ready()
+  stale.emit('START', true)
+  stale.emit('STOP')
+  d.app.main()
+  const old = d.play
+  d.app.main()
+  d.app.main()
+  old.emit('PREPARE', true)
+  old.emit('COMPLETE')
+  assert.equal(old.starts, 0)
+  assert.equal(d.state.phase, 'loading')
+})
+
+test('exit stops every in-flight operation and deletes local audio', () => {
+  for (const phase of ['arming', 'recording', 'saving', 'loading', 'playing']) {
+    const d = rig()
+    if (phase === 'arming') d.app.main()
+    if (phase === 'recording' || phase === 'saving') d.start()
+    if (phase === 'saving') d.app.main()
+    if (phase === 'playing' || phase === 'loading') { d.ready(); d.app.main() }
+    if (phase === 'playing') d.play.emit('PREPARE', true)
+    const old = d.play || d.rec
+    d.file = 256
+    d.app.close()
+    d.app.close()
+    old.emit('STOP')
+    assert.ok(old.stops >= 1)
+    assert.equal(d.file, 0)
+    assert.equal(d.active(), false)
+    assert.equal(d.lit, false)
+  }
+})
+
+test('failed deletion blocks a new recording until cleanup succeeds', () => {
+  const d = rig()
+  d.ready()
+  d.erase = () => false
+  d.app.remove()
+  assert.equal(d.state.phase, 'blocked')
+  d.app.main()
+  assert.equal(d.state.phase, 'blocked')
+  assert.equal(d.rec.starts, 1)
+  d.erase = () => { d.file = 0; return true }
+  d.app.main()
+  assert.equal(d.state.phase, 'idle')
+})
+
+
+test('recorder status confirms a missing START and clock rollback cannot disable the cap', () => {
+  const d = rig()
+  d.app.main()
+  d.rec.status = d.rec.state.RECORDING
+  d.advance(100)
+  assert.equal(d.state.phase, 'recording')
+  d.now = () => -3600000
+  d.advance(LIMIT)
+  assert.equal(d.state.phase, 'saving')
+  assert.equal(d.rec.stops, 1)
+})
+
+test('a failed stop keeps the original handle for retry instead of opening a second mic', () => {
+  const d = rig()
+  d.start()
+  const mic = d.rec
+  const stop = mic.stop
+  mic.stop = () => { throw Error('busy') }
+  d.app.main()
+  assert.equal(d.state.phase, 'stopping')
+  mic.stop = stop
+  d.app.main()
+  assert.equal(mic.stops, 1)
+  assert.equal(d.state.phase, 'idle')
+  assert.equal(d.rec, mic)
+})

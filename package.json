@@ -1,0 +1,15 @@
+{
+  "name": "muse-gadget-zepp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node scripts/zeus.js build",
+    "preview": "node scripts/zeus.js preview",
+    "check:build": "pwsh -NoProfile -File scripts/check-build.ps1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

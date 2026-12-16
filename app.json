@@ -1,0 +1,59 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1074936,
+    "appName": "Muse Mic",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "0.1.0"
+    },
+    "icon": "icon.png",
+    "vender": "Paul O'Brien",
+    "description": "Record and replay one short clip on your watch."
+  },
+  "permissions": [],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "4.2.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "active-3-premium": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "platforms": [
+        {
+          "name": "active-3-premium",
+          "deviceSource": 10944768
+        },
+        {
+          "name": "active-3-premium",
+          "deviceSource": 10944769
+        },
+        {
+          "name": "active-3-premium",
+          "deviceSource": 10944771
+        },
+        {
+          "name": "active-3-premium",
+          "deviceSource": 10948867
+        }
+      ],
+      "designWidth": 466
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "Muse Mic"
+    }
+  },
+  "defaultLanguage": "en-US"
+}
