@@ -43,7 +43,7 @@ try {
         if ($config.app.appId -ne $source.app.appId -or
             $config.app.version.name -ne $source.app.version.name -or
             $config.app.version.code -ne $source.app.version.code -or
-            $config.designWidth -ne 466 -or $config.permissions.Count -ne 0 -or
+            $config.designWidth -ne 466 -or ($config.permissions -join ',') -cne 'device:os.mic' -or
             ($config.module.page.pages -join ',') -ne 'page/index') {
             throw 'Unexpected watch configuration.'
         }

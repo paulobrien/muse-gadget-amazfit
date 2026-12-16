@@ -283,3 +283,19 @@ test('identify the failing step for real-device diagnostics', () => {
   d.app.main()
   assert.equal(d.state.error, 'Mic start error')
 })
+
+test('a permission exception at recorder creation has its own actionable message', () => {
+  const d = rig()
+  d.recorder = () => { throw new Error('PERMISSION DENIED') }
+  d.app.main()
+  assert.equal(d.state.error, 'Mic denied')
+  assert.equal(d.active(), false)
+  assert.equal(d.lit, false)
+  assert.equal(d.file, 0)
+})
+
+test('the watch asks only for microphone access', async () => {
+  const { readFileSync } = await import('node:fs')
+  const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)))
+  assert.deepEqual(manifest.permissions, ['device:os.mic'])
+})

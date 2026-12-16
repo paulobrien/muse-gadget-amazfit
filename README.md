@@ -16,6 +16,8 @@ This Zepp OS mini program checks whether the watch can record speech and play it
 
 The app never starts capturing automatically. It stores one file at `data://mic-check.opus` in the watch app's private data directory. It tries to delete the clip on page exit and checks for leftovers on next launch. A crash or interrupted write can leave a file until then. Use a non-sensitive test phrase.
 
+The app declares only `device:os.mic`. A [Zepp developer report](https://github.com/orgs/zepp-health/discussions/556) notes that creating a recorder without this permission can throw even though the API example omits it. Allow the microphone if prompted. If **Mic denied** persists after updating from an older preview, uninstall Muse Mic and scan the new code again.
+
 If you get **Start rejected** or **Mic start error**, close other audio apps and retry. For **Stop failed**, use **Retry stop**. If **Play** runs silently, check media volume and Bluetooth routing. For other failures, note the watch firmware version, displayed message, duration and saved size. There is no need to share the recording.
 
 ## Build from source
@@ -29,7 +31,7 @@ npm run build
 npm run check:build
 ```
 
-The tests use simulated media events and a controllable clock. The build creates `dist/Muse-Mic.zab`. The PowerShell check verifies the Zeus checksum, device targets, compiled page, images and absence of phone-side code before extracting `dist/Muse-Mic-0.1.1.zpk`.
+The tests use simulated media events and a controllable clock. The build creates `dist/Muse-Mic.zab`. The PowerShell check verifies the Zeus checksum, device targets, compiled page, images and absence of phone-side code before extracting `dist/Muse-Mic-0.1.2.zpk`.
 
 To make a **developer preview** run `npm run preview`. This sends a fresh build to Zepp's preview service and displays an installation QR code. Keep it private. The build and preview scripts stage an explicit list of files in a temporary directory because Zeus can bundle source files. Update `scripts/zeus.js` when adding modules or assets.
 
