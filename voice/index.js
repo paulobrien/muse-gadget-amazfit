@@ -94,7 +94,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 14) {
+          if ((await this.engine({health:true})).version !== 15) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -111,7 +111,7 @@ export class Room extends DurableObject {
           // Exercise the same lookup and conversion without exposing the revision or image.
           const diagnostic = {avatar:'identity unavailable'}
           const edge = options.edge===224 ? 224 : 176
-          const id = await this.updatePicture(current,null,diagnostic,edge)
+          const id = await this.updatePicture(current,null,diagnostic,edge,options.fresh===true)
           const pic = edge===224 ? this.largePicture : this.picture
           return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,
             ...(edge===224 ? {edge,feather:pic.feather,sideFrames:pic.sideFrames} : {}),
@@ -211,14 +211,14 @@ export class Room extends DurableObject {
     return send({id:job.id})
   }
 
-  async updatePicture(current, installed, diagnostic={}, edge=176) {
+  async updatePicture(current, installed, diagnostic={}, edge=176, fresh=false) {
     const slot = edge===224 ? 'largePicture' : 'picture'
     // Only this VM's canonical image and revision may select a cached clip.
     // Identity lookups never rotate tokens or register another control connection.
     const {key} = await this.invoke(current,{portrait:true})
     if (!keyPattern.test(key)) return null
     const id = await digest((edge===224 ? 'watch-sheet-v3-224-f14/' : 'watch-sheet-v1/')+key)
-    if (id === installed || (this[slot]?.id===id && this[slot].expires>Date.now())) return id
+    if (id === installed || (!fresh && this[slot]?.id===id && this[slot].expires>Date.now())) return id
     diagnostic.avatar='clip pending'
     const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
     if (!file || file.size > 1048576) { await file?.body?.cancel(); return null }
@@ -226,7 +226,9 @@ export class Room extends DurableObject {
     let raw=''
     for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
     diagnostic.avatar='conversion failed'
-    const {png,palette,edge:actual,feather,sideFrames} = await this.engine({key,idle:btoa(raw),edge})
+    const {png,palette,edge:actual,feather,sideFrames,error} = await this.engine({key,idle:btoa(raw),edge})
+    if (error==='Portrait timeout') diagnostic.avatar='conversion timed out'
+    if (error==='Invalid portrait') diagnostic.avatar='invalid clip'
     // Never cache a hard-edged sheet under the new revision during rollout.
     if (edge===224 && (actual!==edge || feather!==14)) return null
     if (!png || png.length>(edge===224 ? 2500000 : 1600000) || !png.startsWith('iVBOR')) return null

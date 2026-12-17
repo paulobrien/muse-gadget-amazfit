@@ -93,17 +93,16 @@ FEATHER = 14
 
 
 def watch_layout():
-    # Ease each axis independently to black. Corners get a smooth product
-    # rather than a diagonal crease. The mask stays fixed across all poses.
-    def smooth(axis, dimension):
-        return (f"st(0,clip((min({axis},{dimension}-1-{axis})-6)/{FEATHER},0,1));"
-                "ld(0)*ld(0)*(3-2*ld(0))")
-    mask = f"({smooth('X','W')})*({smooth('Y','H')})"
-    channels = ':'.join(f"{c}='round({c}(X,Y)*{mask})'" for c in 'rgb')
-    # Convert after padding, as in the previous renderer. Scaling directly
-    # to planar RGB changes colours even in the fully opaque centre.
-    return ("scale=212:212,pad=224:224:6:6:black,format=rgb24,format=gbrp,"
-            f"geq={channels}:i=nearest")
+    # The falloff is fixed for every pose. Blend just the edge strips in
+    # native FFmpeg instead of evaluating a formula for every RGB sample.
+    filters = ['scale=212:212', 'pad=224:224:6:6:black', 'format=rgb24']
+    for i in range(FEATHER):
+        t = i / FEATHER
+        opacity = round(255 * (1 - t*t*(3 - 2*t)))
+        for offset in (6+i, 217-i):
+            for rect in (f'{offset}:6:1:212', f'6:{offset}:212:1'):
+                filters.append(f'drawbox={rect}:0x000000{opacity:02x}:t=fill')
+    return ','.join(filters)
 
 
 def sheet(data, key, edge=176):

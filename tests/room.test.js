@@ -109,6 +109,14 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   assert.equal((await get(revision)).status,200)
   assert.deepEqual(await post('admin/probe',{avatar:true,edge:224,theme:true}),
     {avatar:'ready',edge:224,bytes:8,feather:14,sideFrames:0,theme:true})
+  const before=reads
+  await post('avatar',{edge:224,theme:true,fresh:true})
+  assert.equal(reads,before)
+  room.engine=async ()=>({error:'Portrait timeout'})
+  assert.deepEqual(await post('admin/probe',{avatar:true,edge:224,fresh:true}),{avatar:'conversion timed out'})
+  assert.equal(reads,before+1)
+  assert.equal((await get(large.revision)).status,200)
+  room.engine=engine
   assert.equal((await post('avatar',{edge:999})).revision,revision)
   storage.set('phone',(await digest(key)).slice(0,12))
   assert.equal((await get(revision)).status,403)

@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -354,9 +355,14 @@ def turn(payload, emit=None):
         time.sleep(0.5)
         return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':14}
+        return {'version':15}
     if 'idle' in payload:
-        return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
+        try:
+            return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
+        except subprocess.TimeoutExpired:
+            return {'error': 'Portrait timeout'}
+        except (ValueError, subprocess.CalledProcessError):
+            return {'error': 'Invalid portrait'}
     portrait = payload.get('portrait') is True
     start = time.monotonic()
     probe = payload.get('probe') is True
