@@ -56,6 +56,7 @@ export class TurnHistory {
     if (!valid(body.totalMs) || !valid(body.startMs,60000)) return false
     const watch={}
     copyMs(watch,body,['totalMs','startMs','uploadMs','firstDataMs'])
+    if (valid(body.audibleMs) && body.audibleMs<=body.totalMs) watch.audibleMs=Math.round(body.audibleMs)
     if (valid(servedMs)) watch.servedMs=servedMs
     for (const field of ['up','down']) {
       if (valid(body[field],10000)) watch[field]=Math.round(body[field]*100)/100

@@ -641,193 +641,79 @@ test('only completed downloads can play, including long answers and legacy multi
   }
 })
 
-function activeFile(d) {
-  const samples=[]
-  d.readChunk=(at,n)=>Uint8Array.from(samples.slice(at,at+n)).buffer
-  d.start()
-  assert.equal(d.state.autoEnabled,true)
-  return (active,ms,toc=104)=>{
-    for (let i=0;i<ms;i+=100) {
-      for (let j=0;j<5;j++) samples.push(0,0,0,3,0,0,0,0,toc,active?128:0,0)
-      d.file=samples.length
-      d.advance(100)
+test('early playback is opt-in, plays the tail once and never promotes a broken or cancelled response',async()=>{
+  const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
+  const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
+  for(const mode of ['fast','wait','cancel','bad first','bad ending','missing','stop','timeout']) {
+    const d=rig(), files=new Map(), telemetry=[]
+    assert.equal(d.state.fast,false)
+    d.app.toggleFast()
+    assert.equal(d.state.fast,true)
+    d.ready()
+    let release, aborts=0
+    d.read=()=>new ArrayBuffer(d.file)
+    d.writeVoice=data=>files.set(VOICE_FILE,data.byteLength)
+    d.writePart=(file,data)=>files.set(file,data.byteLength)
+    d.appendVoice=(data,offset,path)=>{assert.equal(files.get(path),offset);files.set(path,offset+data.byteLength)}
+    d.eraseReply=()=>files.clear()
+    d.size=path=>path ? files.get(path) : d.file
+    d.reportTiming=fields=>telemetry.push(fields)
+    d.request=async data=>{
+      if(data.op==='start') { assert.equal(data.early,true);return {ready:true,early:true,binary:1} }
+      if(data.op==='cancel'){aborts++;return {}}
+      const m=phoneRequest(data)
+      if(m.op==='put') return phoneResponse(m,m.at ? {waiting:true} : {next:m.chunk.length})
+      if(m.part===2) await new Promise(resolve=>{release=resolve})
+      const part=m.part, raw=Buffer.alloc(30,part+1)
+      const all=part ? Buffer.concat([Buffer.alloc(30,2),raw]) : raw
+      const seal=part===1 || (part===2 && mode==='missing') ? undefined :
+        {bytes:all.length,crc:((part===0 && mode==='bad first') || (part===2 && mode==='bad ending')) ? 12 : checksum(0,all)}
+      return phoneResponse(m,{at:0,part,ms:part===0?4600:1600,more:part!==2,growing:true,
+        rawSize:raw.length,chunk:raw.toString('base64'),seal})
     }
-  }
-}
-
-test('voice activity requires speech then 1.6 seconds of fresh quiet, with manual stop retained',()=>{
-  const d=rig(), feed=activeFile(d)
-  feed(false,2600)
-  feed(true,200)
-  feed(false,1800)
-  assert.equal(d.rec.stops,0)
-  feed(true,600)
-  feed(false,1400)
-  assert.equal(d.state.auto,'Auto • pausing')
-  feed(true,200)
-  feed(false,1400)
-  assert.equal(d.state.phase,'recording')
-  feed(false,200)
-  assert.equal(d.rec.stops,1)
-  assert.equal(d.state.phase,'saving')
-  d.rec.emit('STOP')
-  d.advance(200)
-  assert.equal(d.state.phase,'ready')
-  d.app.remove()
-  d.start()
-  assert.equal(d.state.autoEnabled,true)
-  d.app.toggleAuto()
-  assert.equal(d.state.autoEnabled,false)
-  d.app.main()
-  assert.equal(d.state.phase,'saving')
-  assert.equal(d.rec.stops,2)
-})
-
-test('locked, stale, invalid, stereo, multi-frame and CELT inputs never auto-stop',()=>{
-  for (const input of ['locked','late','unreadable',128,108,105,'bad']) {
-    const d=rig(), feed=activeFile(d)
-    feed(true,600)
-    if (input==='late') d.advance(2800)
-    else {
-      if (input==='locked') d.readChunk=()=>{throw Error()}
-      if (input==='unreadable') d.readChunk=()=>new ArrayBuffer(1)
-      if (input==='bad') d.readChunk=(_,n)=>new Uint8Array(n).buffer
-      feed(false,2400,typeof input==='number'?input:104)
+    d.app.muse()
+    await flush()
+    if(mode==='bad first'){
+      assert.equal(d.state.error,'Reply damaged')
+      assert.equal(d.play,undefined)
+      continue
     }
-    assert.equal(d.rec.stops,0)
-    const issue={late:'stalled',locked:'locked',unreadable:'read failed'}[input]
-    assert.equal(d.state.autoEnabled,!!issue)
-    assert.equal(d.state.auto,issue ? 'Waiting • '+issue : 'Stop • '+(input==='bad'?'packet size':'Opus mode'))
+    assert.equal(d.state.phase,'loading',mode)
+    const player=d.play
+    assert.equal(player.input.file,'data://'+VOICE_FILE)
+    player.emit('PREPARE',true)
+    assert.equal(d.state.phase,'playing')
+    if(mode==='cancel') d.app.main()
+    if(mode==='timeout') d.advance(16000)
+    if(mode==='stop') player.emit('STOP')
+    if(mode==='wait') {
+      player.emit('COMPLETE')
+      assert.equal(d.state.stage,'Buffering')
+    }
+    release()
+    await flush()
+    if(!['fast','wait'].includes(mode)) {
+      assert.equal(d.state.phase,'ready',mode)
+      assert.equal(d.state.voice,false,mode)
+      assert.equal(aborts,1,mode)
+      assert.equal(files.size,0,mode)
+      continue
+    }
+    if(mode==='fast'){
+      assert.equal(d.state.phase,'playing')
+      assert.equal(player.starts,1)
+      player.emit('COMPLETE')
+    }
+    assert.equal(player.input.file,'data://'+partFile(0))
+    player.emit('PREPARE',true)
+    player.emit('COMPLETE')
+    assert.equal(d.state.phase,'ready')
+    assert.equal(telemetry.length,1)
     d.app.main()
-    assert.equal(d.rec.stops,1)
-  }
-})
-
-test('disabling Auto or cancelling never submits a recording',()=>{
-  const d=rig(), feed=activeFile(d)
-  feed(true,600)
-  d.app.toggleAuto()
-  feed(false,3000)
-  assert.equal(d.state.phase,'recording')
-  d.app.remove()
-  assert.equal(d.state.phase,'idle')
-  assert.equal(d.file,0)
-})
-
-test('normal speech starts in Auto, empty files keep probing and a new take resets Auto',()=>{
-  const d=rig()
-  d.app.main()
-  d.rec.emit('START',true)
-  assert.equal(d.state.localOnly,false)
-  assert.equal(d.state.autoEnabled,true)
-  d.advance(2800)
-  assert.equal(d.state.auto,'Waiting • empty')
-  assert.equal(d.state.autoEnabled,true)
-  assert.equal(d.rec.stops,0)
-  d.app.remove()
-  d.app.main()
-  d.rec.emit('START',true)
-  assert.equal(d.state.autoEnabled,true)
-  d.app.main()
-  assert.equal(d.state.phase,'saving')
-})
-
-test('a temporary lock recovers and a 40 ms SILK packet checks both activity flags',()=>{
-  const d=rig(), data=[]
-  d.readChunk=(at,n)=>{
-    if (data.length<100) throw Error()
-    return Uint8Array.from(data.slice(at,at+n)).buffer
-  }
-  d.start()
-  for (let i=0;i<12;i++) {
-    for (let j=0;j<5;j++) data.push(0,0,0,3,0,0,0,0,80,i<4?64:0,0)
-    d.file=data.length
-    d.advance(200)
-    if (i<11) assert.equal(d.rec.stops,0)
-  }
-  assert.equal(d.rec.stops,1)
-})
-
-test('Auto reads a growing file even when its directory entry shows zero bytes',()=>{
-  const d=rig(), data=[]
-  d.peekRecording=(at,limit)=>Uint8Array.from(data.slice(at,at+limit))
-  d.start()
-  for (let step=0;step<11;step++) {
-    for(let j=0;j<10;j++) data.push(0,0,0,3,0,0,0,0,104,step<3?128:0,0)
-    d.advance(200)
-    if(step<10) assert.equal(d.rec.stops,0)
-  }
-  assert.equal(d.rec.stops,1)
-  assert.equal(d.state.phase,'saving')
-  d.file=data.length
-  d.rec.emit('STOP')
-  d.advance(200)
-  assert.equal(d.state.phase,'ready')
-})
-
-test('late first flush recovers after 2.4 s, Test mic preserves the pre-stop diagnostic',()=>{
-  const d=rig(), data=[]
-  d.peekRecording=(at,n)=>Uint8Array.from(data.slice(at,at+n))
-  d.start()
-  d.advance(3000)
-  assert.equal(d.state.auto,'Waiting • empty')
-  for (let i=0;i<26;i++) {
-    const frames=i===0?155:5
-    for(let j=0;j<frames;j++) data.push(0,0,0,3,0,0,0,0,104,i<10?128:0,0)
-    d.advance(100)
-  }
-  assert.equal(d.rec.stops,1)
-  d.file=data.length
-  d.rec.emit('STOP')
-  d.advance(200)
-  assert.equal(d.state.phase,'ready')
-  assert.equal(d.state.micInfo,'Auto stop • 0.0s lag')
-})
-
-test('empty, failed and unavailable live files remain manual until stop, no diagnostic leaks to next turn',()=>{
-  for (const outcome of ['No live bytes','Live read failed','No access while live']) {
-    const d=rig()
-    let probes=0
-    d.peekRecording=()=>{
-      probes++
-      if(outcome==='Live read failed') throw Error('Live read failed')
-      if(outcome==='No access while live') throw Error('Recording unavailable')
-      return new Uint8Array(0)
-    }
-    d.start()
-    d.advance(9000)
-    assert.ok(probes>12 && probes<23)
-    assert.equal(d.rec.stops,0)
-    d.app.main()
-    d.file=3000
-    d.rec.emit('STOP')
-    d.advance(100)
-    assert.equal(d.state.micInfo,outcome)
-    d.app.remove()
-    d.start()
-    assert.equal(d.state.micInfo,'')
+    assert.equal(player.input.file,'data://'+VOICE_FILE)
+    player.emit('PREPARE',true)
+    player.emit('COMPLETE')
+    assert.equal(player.input.file,'data://'+partFile(0))
     d.app.close()
   }
-})
-
-test('Test mic reports stop-time lag after a frozen 120 ms live prefix',()=>{
-  const d=rig()
-  const file=new Uint8Array(157*110)
-  for(let n=0;n<157;n++) file.set([0,0,0,102,0,0,0,n,88,n>=10 && n<85 ? 224 : 0],n*110)
-  d.peekRecording=(at,n)=>file.slice(at,Math.min(220,at+n))
-  d.read=()=>file.slice(0,d.file)
-  d.start()
-  d.advance(9900)
-  assert.equal(d.rec.stops,0)
-  d.app.main()
-  d.file=file.length
-  d.rec.emit('STOP')
-  d.advance(200)
-  assert.equal(d.state.phase,'ready')
-  assert.equal(d.state.micInfo,'Stalled • 9.8s lag')
-  assert.deepEqual(d.state.micCheck,{audio:9420,active:4500,live:120,liveActive:0,
-    toc:88,match:true,mode:'Range',visible:0})
-  d.app.remove()
-  assert.equal(d.state.micCheck,null)
-  d.app.close()
 })

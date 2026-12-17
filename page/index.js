@@ -63,7 +63,7 @@ import { watchPortrait } from '../lib/outfit'
 let session, render, stopSync
 Page(BasePage({
   build() {
-    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic(), level => session.volume(level), () => session.toggleAuto())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic(), level => session.volume(level), () => session.toggleFast())
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
@@ -73,34 +73,6 @@ Page(BasePage({
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
-      peekRecording(position,length) {
-        const fd=openSync({path:FILE,flag:O_RDONLY})
-        if (fd==null || fd<0) throw Error('Recording unavailable')
-        try {
-          const buffer=new ArrayBuffer(length)
-          const n=readSync({fd,buffer,position,length})
-          if (!Number.isInteger(n) || n<0 || n>length) throw Error('Live read failed')
-          return new Uint8Array(buffer,0,n)
-        } finally { closeSync({fd}) }
-      },
-      // No explicit offset. Let Zepp advance this descriptor on each read.
-      // Close it before returning so neither Stop nor Cancel holds a reader.
-      sequentialRecording(limit) {
-        const fd=openSync({path:FILE,flag:O_RDONLY})
-        if (fd==null || fd<0) throw Error('Recording unavailable')
-        try {
-          const buffer=new ArrayBuffer(limit)
-          let offset=0
-          while (offset<limit) {
-            const length=Math.min(4096,limit-offset)
-            const n=readSync({fd,buffer,position:null,offset,length})
-            if (!Number.isInteger(n) || n<0 || n>length) throw Error('Live read failed')
-            offset+=n
-            if (n<length) break
-          }
-          return new Uint8Array(buffer,0,offset)
-        } finally { closeSync({fd}) }
-      },
       readChunk(position,length) {
         const fd=openSync({path:FILE,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')
@@ -118,9 +90,9 @@ Page(BasePage({
         if (!eraseFile(VOICE_FILE)) throw Error('Cannot replace voice reply')
         writeFileSync({ path: VOICE_FILE, data })
       },
-      appendVoice: (data,offset) => {
-        if (size(VOICE_FILE)!==offset) throw Error('Reply length changed')
-        const fd=openSync({path:VOICE_FILE,flag:O_WRONLY | O_APPEND})
+      appendVoice: (data,offset,path=VOICE_FILE) => {
+        if (size(path)!==offset) throw Error('Reply length changed')
+        const fd=openSync({path,flag:O_WRONLY | O_APPEND})
         if (!(fd>=0) || fd==null) throw Error('Reply locked')
         try {
           const length=data.byteLength

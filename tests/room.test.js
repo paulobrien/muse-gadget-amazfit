@@ -522,3 +522,23 @@ test('original wins over an existing pack, persists once and survives memory evi
   const keep=await post('avatar',{edge:224,theme:true,revision:next.revision})
   assert.equal(keep.revision,null)
 })
+
+test('only a negotiated growing reply permits a seal, and the Worker forwards both checksums',async()=>{
+  for(const early of [false,true]) {
+    const {room,post}=await setup(true)
+    const seal={bytes:300,crc:0x12345678}
+    room.invoke=async (_,args,emit)=>{
+      assert.equal(!!args.early,early)
+      emit({part:0,audio:'abcd',ms:4800,growing:true,seal})
+      return {part:1,audio:'abcd',ms:2600,growing:true,seal}
+    }
+    const job=await post('turn',{audio:'clip',stream:true,continuous:true,growing:true,early})
+    await room.job.pending
+    const first=await post('result',{...job,part:0})
+    if(!early) assert.ok(first.error)
+    else {
+      assert.deepEqual(first.seal,seal)
+      assert.deepEqual((await post('result',{...job,part:1})).seal,seal)
+    }
+  }
+})

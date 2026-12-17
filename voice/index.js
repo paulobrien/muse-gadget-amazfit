@@ -112,10 +112,22 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 21) {
+          if ((await this.engine({health:true})).version !== 22) {
             await engine.destroy()
             return send({status:'restarting'})
           }
+        }
+        if (options.streamTest===true && options.early===true) {
+          let head=0,ms=0,seals=0,next=0
+          const accept=part=>{
+            if (!part.growing || !part.audio || part.part!==next++) throw Error('Synthetic reply order')
+            ms+=part.ms
+            if (part.seal?.bytes && Number.isInteger(part.seal.crc)) {
+              if (!seals++) head=ms
+            }
+          }
+          accept(await this.engine({stream:true,streamTest:true,early:true},accept))
+          return send({closedFiles:seals,headMs:head,totalMs:ms})
         }
         if (options.streamTest===true) {
           let first, firstMs
@@ -263,6 +275,7 @@ export class Room extends DurableObject {
     this.lock = true
     const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
+      early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
       clips:[], queued:0, next:0}
     if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
@@ -390,12 +403,17 @@ export class Room extends DurableObject {
 
   async run(job,current,audio) {
     try {
-      let count=0, ms=0, encoded=0, firstClipMs, growing
+      let count=0, ms=0, encoded=0, firstClipMs, growing, seals=0
       const check=part=>{
         if (!count) growing=part.growing===true
         if ((growing && !job.growing) || growing!==(part.growing===true)) throw Error('Invalid stream mode')
         if (part.part!==count || typeof part.audio!=='string' || !part.audio ||
             part.audio.length>131072 || !(part.ms>0 && part.ms<=16000)) throw Error('Invalid voice clip')
+        if (part.seal) {
+          const {bytes,crc}=part.seal
+          if (!job.early || !growing || !Number.isSafeInteger(bytes) || bytes<9 || bytes>0xffffffff ||
+              !Number.isInteger(crc) || crc<0 || crc>0xffffffff || ++seals>2) throw Error('Invalid seal')
+        }
         ms+=part.ms
         encoded+=part.audio.length
         if (!job.continuous && (count>=9 || ms>16000 || encoded>131104)) throw Error('Invalid voice clip')
@@ -406,16 +424,16 @@ export class Room extends DurableObject {
         if (job!==this.job || job.expires<=Date.now()) throw Error('Cancelled')
         job.queued+=part.audio.length
         if (job.queued>512*1024) throw Error('Backlog full')
-        job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true,...(growing ? {growing:true} : {})})
+        job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true,...(part.seal ? {seal:part.seal} : {}),...(growing ? {growing:true} : {})})
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
-      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous,growing:job.growing},job.stream ? onClip : null,job)
+      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {})},job.stream ? onClip : null,job)
       if ((count || result.growing) && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?
-        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(growing ? {growing:true} : {}),...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
+        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(result.seal ? {seal:result.seal} : {}),...(growing ? {growing:true} : {}),...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
     } catch (error) {
       this.last = {status:'Relay failed'}
       job.result = {error:error.message==='Backlog full' ? 'Watch too slow' : 'Reply interrupted'}

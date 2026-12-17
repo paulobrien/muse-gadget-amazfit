@@ -9,7 +9,10 @@ from time import time
 def measurements(row):
     values = {k: v for k, v in row.items() if type(v) in (int, float)
               and math.isfinite(v) and v >= 0}
-    if 'totalMs' in values and 'startMs' in values:
+    if 'audibleMs' in values:
+        values['toPlay'] = values['audibleMs']
+        values.pop('startMs', None)
+    elif 'totalMs' in values and 'startMs' in values:
         values['toPlay'] = values['totalMs'] + values['startMs']
     for field, end, start in [('waiting', 'firstDataMs', 'uploadMs'),
                               ('remaining', 'totalMs', 'firstDataMs'),

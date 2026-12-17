@@ -1,6 +1,7 @@
 """Private Cloudflare Container. No command handler, audio files or request logs."""
 import asyncio
 import base64
+import zlib
 import json
 import logging
 import signal
@@ -104,6 +105,51 @@ class GrowingFile(ContinuousSegments):
         while len(audio) >= self.batch + 960:
             self.emit(self.take(audio, self.batch, final=False))
             del audio[:self.batch]
+
+
+class EarlyFile(GrowingFile):
+    """At most one player change. Split only in a sustained pause between
+    voiced regions, with a fresh encoder for all remaining audio."""
+    def __init__(self, emit, packets, second):
+        super().__init__(emit, packets)
+        self.second = second
+        self.sent_ms = self.length = self.crc = 0
+        self.voiced = False
+
+    def take(self, audio, end, final=True):
+        part = super().take(audio, end, final)
+        data = base64.b64decode(part['audio'])
+        self.length += len(data)
+        self.crc = zlib.crc32(data, self.crc)
+        self.sent_ms += part['ms']
+        if final:
+            part['seal'] = {'bytes': self.length, 'crc': self.crc}
+            self.length = self.crc = 0
+        return part
+
+    def push(self, audio):
+        if self.second is None:
+            return super().push(audio)
+        # Retain 400 ms between windows so a 320 ms pause can span a batch.
+        # Never infer silence from a network stall or a provider event.
+        while len(audio) >= self.batch + 400*48:
+            quiet = 0
+            for frame in range(100):
+                energy = pcm_rms(audio[frame*960:(frame+1)*960])
+                if energy >= 300:
+                    if self.voiced and quiet >= 16:
+                        cut = (frame-8)*960
+                        if self.sent_ms + cut//48 >= 4000:
+                            first = self.take(audio, cut)
+                            del audio[:cut]
+                            self.packets, self.second = self.second, None
+                            self.emit(first)
+                            return super().push(audio)
+                    self.voiced = True
+                quiet = quiet+1 if energy <= 60 else 0
+            self.emit(self.take(audio, self.batch, final=False))
+            del audio[:self.batch]
+
 
 
 class Reply:
@@ -319,14 +365,17 @@ def register(device, vm, metrics=None):
     return current.result
 
 
-async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False):
+async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False):
+    if growing and continuous and emit and early:
+        with encoder() as packets, encoder() as second:
+            return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second)
     if growing and continuous and emit:
         with encoder() as packets:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets)
     return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None)
 
 
-async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets):
+async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second=None):
     """One admission and explicit end-call per recording, even on a warm link."""
     started = time.monotonic()
     def publish(part):
@@ -336,7 +385,7 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
         emit(part)
         reply.delivery.emit = max(reply.delivery.emit, time.monotonic() - before)
     if packets:
-        segments = GrowingFile(publish, packets)
+        segments = EarlyFile(publish, packets, second) if second else GrowingFile(publish, packets)
     else:
         segments = (ContinuousSegments if continuous else Segments)(publish) if emit else None
     reply = Reply(segments)
@@ -392,7 +441,7 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False):
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -404,12 +453,12 @@ async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=Fals
 
     control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -447,7 +496,7 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             return {'status': 'ready'}
         metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing)
+        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing, early)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -482,6 +531,12 @@ def failure_code(exc):
 def turn(payload, emit=None):
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
+        if payload.get('early') is True:
+            with encoder() as first, encoder() as tail:
+                clips = EarlyFile(emit, first, tail)
+                pcm = bytearray(b'\x40\x20'*108000 + bytes(19200) + b'\x40\x20'*93600)
+                clips.push(pcm)
+                return clips.take(pcm, len(pcm))
         with encoder() as packets:
             clips = GrowingFile(emit, packets)
             pcm = bytearray(48000)
@@ -489,7 +544,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':21}
+        return {'version':22}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
@@ -544,7 +599,8 @@ def turn(payload, emit=None):
             return {'error': 'Invalid input speed'}
         continuous = emit is not None and payload.get('continuous') is True
         growing = continuous and payload.get('growing') is True
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing))
+        early = growing and payload.get('early') is True
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:

@@ -161,9 +161,15 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
+## Engine 22 and watch 0.4.26
+
+The default remains a single continuous Opus file. For the opt-in path the watch requests early delivery over the binary bridge and the phone passes early=true alongside the existing stream, continuous and growing fields. Engine 22 sends at most two file seals. Each carries the cumulative file length and CRC-32 over unpacked Opus records. A new optional eight-byte extension on DATA frames uses flag 8. The original 3456-byte audio payload still fits one ZML fragment. Existing clients never request the extension.
+
+To verify a rollout without contacting Muse, send streamTest=true and early=true to the authenticated admin probe. The fixture should report two closed files, a 4740 ms head and 8800 ms total. A call with no qualifying quiet interval keeps one file. End-of-call waits and interruption handling are unchanged. Watch timing reports can include audibleMs, the elapsed time until the player confirms playback before the final save. The metrics command uses this field when present. It is a player event, not proof of audible output. The retention rules have not changed.
+
 ## Avatar relay
 
-Deploy the Worker and engine 21 together. The linked phone asks for the 224-pixel format. The relay fits each of twelve poses into 212 pixels with a six-pixel black margin and tiles them into a 672 × 896 PNG. Older clients receive a 528 × 704 sheet. Each format has independent revision hashes for Muse originals and ESP32 fallbacks. The v4 revisions trigger a refresh without reinstalling the app.
+Deploy the Worker and current engine together. The linked phone asks for the 224-pixel format. The relay fits each of twelve poses into 212 pixels with a six-pixel black margin and tiles them into a 672 × 896 PNG. Older clients receive a 528 × 704 sheet. Each format has independent revision hashes for Muse originals and ESP32 fallbacks. The v4 revisions trigger a refresh without reinstalling the app.
 
 The relay checks the paired identity first. It looks for the matching direct sheet in memory and then in private R2. On a miss it fetches the idle video from Muse, checks the revision again and converts the original at watch resolution. The MP4 stays in memory. The generated PNG, palette, dimensions, edge diagnostics and checksum are stored under `v1/idle/watch/v4/` in the private packs bucket. The existing 30-day lifecycle rule for `v1/idle/` covers these objects. There is no new public endpoint. Keep this bucket private and the deployment single-owner.
 

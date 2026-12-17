@@ -71,7 +71,7 @@ function take(f) {
   let length=first.audio.length,ms=first.ms
   while (f.queue.length) {
     const next=f.queue[0]
-    if (!next.audio || length+next.audio.length>32768 || ms+next.ms>16000) break
+    if (list[list.length-1].seal || !next.audio || length+next.audio.length>32768 || ms+next.ms>16000) break
     list.push(f.queue.shift())
     length+=next.audio.length
     ms+=next.ms
@@ -84,7 +84,7 @@ function take(f) {
   const raw=data.subarray(0,used)
   const compact=f.compact && packLengths(raw)
   if (list.length===1 && !compact) return first
-  return {audio:encode(compact || raw),packed:!!compact,ms,more:last.more,relayMs:last.relayMs}
+  return {audio:encode(compact || raw),packed:!!compact,ms,seal:last.seal,more:last.more,relayMs:last.relayMs}
 }
 
 export async function relay(msg) {
@@ -95,8 +95,8 @@ export async function relay(msg) {
     if (!current || current.id!==msg.id || current.until<=Date.now() || !key) return {}
     receipt=null
     // Only timing scalars cross this route. Playback never waits for the POST.
-    const {totalMs,startMs,uploadMs,firstDataMs,up,down}=msg
-    post('/timing',key,{id:current.job,totalMs,startMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
+    const {totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}=msg
+    post('/timing',key,{id:current.job,totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
     return {}
   }
   if (msg.op === 'avatar' || msg.op === 'avatarStatus') {
@@ -140,9 +140,10 @@ export async function relay(msg) {
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
     flight = {id:msg.id,binary:msg.binary===1, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
       queue:[], remote:0, compact:msg.compact===1, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
+      early:msg.early===true && msg.binary===1 && msg.growing===true && msg.continuous===true && msg.stream===true,
       growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
-    return flight.binary ? {ready:true,binary:1,...(flight.compact ? {compact:1} : {})} : {ready:true}
+    return flight.binary ? {ready:true,binary:1,...(flight.early ? {early:true} : {}),...(flight.compact ? {compact:1} : {})} : {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
@@ -184,9 +185,11 @@ export async function relay(msg) {
       }
     }
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous,growing:f.growing})
+    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous,growing:f.growing,...(f.early ? {early:true} : {})})
     f.audio = ''
     f.job = result.id
+    // Overlap the first result poll with the upload acknowledgement on BLE.
+    if (f.job && f.stream && f===flight) fill(f,key)
     return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
   }
   if (msg.op === 'get' && f.job && f.offset === msg.at) {
@@ -209,6 +212,8 @@ export async function relay(msg) {
         const padding=f.audio.endsWith('==') ? 2 : f.audio.endsWith('=') ? 1 : 0
         f.rawSize=f.audio.length/4*3-padding
       }
+      if (result.seal && !f.early) return {error:'Reply order'}
+      f.seal=result.seal
       f.packed=result.packed===true
       f.ms = result.ms
       f.relayMs = result.relayMs
@@ -217,7 +222,7 @@ export async function relay(msg) {
     const chunk = f.audio.slice(f.offset,f.offset+(f.binary ? msg.limit : 2600))
     f.offset += chunk.length
     const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more,...(f.joined ? {growing:true} : {})}
-    if (f.binary) { response.rawSize=f.rawSize; response.packed=f.packed }
+    if (f.binary) { response.rawSize=f.rawSize; response.packed=f.packed; if(f.seal) response.seal=f.seal }
     if (f.offset === f.audio.length && f === flight) {
       if (!f.more) {
         receipt={id:f.id,job:f.job,until:Date.now()+180000}

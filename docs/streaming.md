@@ -1,6 +1,14 @@
 # Progressive voice on Zepp OS
 
-## Current decision
+## 0.4.26 field test
+
+Default playback waits for the complete reply. Fast mode opts into one optional file change. The phone starts polling as soon as the relay accepts a turn. The relay looks for resumed speech after a quiet window of 320 ms at RMS 60 or lower, in 20 ms PCM frames. A join requires at least 4000 ms of first-file content. The cut leaves 160 ms before resumed speech. The first encoder flushes once and a new encoder handles the rest. The final response still waits for the original SDK settlement and drain checks. The Worker and phone carry an explicit file boundary, byte length and CRC-32. The phone cannot combine batches across that boundary. The watch validates the original bytes after unpacking, checks the written length and starts from the closed first file after receiving at least 1600 ms into a separate tail file. Only COMPLETE may advance the experimental queue. Cancel removes incomplete files, and a completed pair replays from file one.
+
+The watch's normal upload keeps the full local recording and trims only quiet outer packets after Stop. Three hardware tests produced just 0.1 seconds of usable live audio. The directory size stayed near zero and the exact offset probe returned mismatched bytes in the final test. No recording data is staged during capture.
+
+In the simulated phone and watch test with 1300 ms per relay batch and 300 ms per Bluetooth response, a 12-second answer released the first file at 5800 ms and finished at 10700 ms. These are synthetic times. The first file was 4800 ms long, so this example can still produce a gap. Real-world acceptance needs a watch test with clear speech, slow links, late data, cancellation and replay.
+
+## Earlier design notes
 
 Keep complete-file playback as the default until a closed-file experiment passes on the physical watch. Prior builds that appended audio under the open decoder could show playback while producing silence. A successful PLAY event does not prove that the rest of the file will be audible.
 

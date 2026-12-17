@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createContext,SourceTextModule,SyntheticModule} from 'node:vm'
 import {phoneRequest,phoneResponse} from '../lib/audio-wire.js'
-import {startVoice,VOICE_FILE} from '../lib/voice.js'
+import {startVoice,VOICE_FILE,checksum,partFile} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
-async function simulate({binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
-  const downloaded=[]
+async function simulate({early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+  const downloaded=[],opened=[]
   let statusChecks=0, turns=0, packedUp=false, packedDown=false
   function audio(ms,seed) {
     if (!framed) return Buffer.alloc(Math.round(ms*2.65),seed)
@@ -38,6 +38,7 @@ async function simulate({binary=true,framed=false,preflightAge=null,durations=[2
       if (url.endsWith('/status')) { statusChecks++; return {body:{ready:true}} }
       if (url.endsWith('/turn')) {
         assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
+        assert.equal(!!JSON.parse(body).early,early)
         turns++
         return {body:{id:'fixture'}}
       }
@@ -48,7 +49,12 @@ async function simulate({binary=true,framed=false,preflightAge=null,durations=[2
       await delay(latency)
       if (part===1 && waiting) { waiting=false;return {body:{waiting:true}} }
       const ms=durations[part]
-      return {body:{ms,part,audio:audio(ms,part+1).toString('base64'),growing:true,more:part+1<durations.length}}
+      let seal
+      if (early && (part===2 || part===durations.length-1)) {
+        const all=Buffer.concat(durations.map((ms,i)=>audio(ms,i+1)).slice(part===2?0:3,part+1))
+        seal={bytes:all.length,crc:checksum(0,all)}
+      }
+      return {body:{ms,part,seal,audio:audio(ms,part+1).toString('base64'),growing:true,more:part+1<durations.length}}
     }
   })
   const mod=new SourceTextModule(readFileSync(new URL('../app-side/relay.js',import.meta.url),'utf8'),{context})
@@ -75,11 +81,12 @@ async function simulate({binary=true,framed=false,preflightAge=null,durations=[2
   const io={
     now:()=>now,every:schedule,cancel:clear,read:()=>question,
     size:path=>files.get(path),writePart:save,writeVoice:buf=>save(VOICE_FILE,buf),
-    appendVoice(buf,at) {
-      assert.equal(files.get(VOICE_FILE),at)
+    appendVoice(buf,at,path=VOICE_FILE) {
+      assert.equal(files.get(path),at)
+      if(opened.length) assert.equal(path,partFile(0))
       downloaded.push(Buffer.from(buf))
       saved.push(now)
-      files.set(VOICE_FILE,at+buf.byteLength)
+      files.set(path,at+buf.byteLength)
     },
     request:async msg=>{
       const wire=msg instanceof ArrayBuffer
@@ -102,7 +109,7 @@ async function simulate({binary=true,framed=false,preflightAge=null,durations=[2
     complete=true
     error=message
     if (clip) ready(clip)
-  })
+  },early ? clip=>opened.push({...clip,at:now}) : null)
   for(let i=0;i<2000;i++) {
     await new Promise(resolve=>setImmediate(resolve))
     if (!pending.size) break
@@ -120,9 +127,12 @@ async function simulate({binary=true,framed=false,preflightAge=null,durations=[2
     assert.equal(playback.length,1)
     assert.equal(playback[0].time,saved.at(-1))
     assert.equal(playback[0].ms,durations.reduce((a,b)=>a+b,0))
-    assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+audio(b,1).length,0))
+    if (early) {
+      assert.equal(files.get(VOICE_FILE),durations.slice(0,3).reduce((a,b)=>a+audio(b,1).length,0))
+      assert.equal(files.get(partFile(0)),durations.slice(3).reduce((a,b)=>a+audio(b,1).length,0))
+    } else assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+audio(b,1).length,0))
   }
-  return {packedUp,packedDown,statusChecks,packets,payload,starts,saved,fetched,playback,cancelled}
+  return {opened,packedUp,packedDown,statusChecks,packets,payload,starts,saved,fetched,playback,cancelled}
 }
 
 test('phone still prefetches the next batch while the watch waits for the complete file',async()=>{
@@ -186,4 +196,17 @@ test('packing preserves every byte in both directions and a stale connection che
 test('a long empty poll is retried once without skipping the next result',async()=>{
   const run=await simulate({latency:3500,waiting:true})
   assert.deepEqual(run.fetched,[0,1,1,2,3])
+})
+
+test('Fast mode verifies the closed first file, keeps a reserve and downloads into a second file',async()=>{
+  assert.equal(checksum(0,Buffer.from('123456789')),0xcbf43926)
+  const config={early:true,framed:true,durations:[1600,1600,1600,1600,1600,1600,1600,800],latency:1300,packet:300}
+  const run=await simulate(config)
+  assert.equal(run.opened.length,1)
+  assert.equal(run.opened[0].path,VOICE_FILE)
+  assert.equal(run.opened[0].ms,4800)
+  assert.ok(run.opened[0].at<run.playback[0].time)
+  console.log('Simulated 12s reply. First file ready',run.opened[0].at,'ms. Both ready',run.playback[0].time,'ms.')
+  const burst=await simulate({...config,latency:30,packet:800})
+  assert.equal(burst.playback[0].ms,12000)
 })

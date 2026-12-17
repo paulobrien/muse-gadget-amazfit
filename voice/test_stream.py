@@ -62,6 +62,39 @@ class Streaming(unittest.TestCase):
         self.assertEqual(reply.audio[-960:], b'\x05\x32' * 480)
         self.assertTrue(all(server.decode(base64.b64decode(p['audio'])) for p in parts))
 
+    def test_early_seals_only_a_natural_pause_and_preserves_all_audio(self):
+        import zlib
+        tone = b'\x40\x20'*24
+        for first, quiet, tail, expected in [(4500,400,8800,2),(6000,500,17000,2),
+                (1400,500,1000,1),(6000,180,8000,1),(23000,0,0,1),(5600,800,0,1)]:
+            source=tone*first+bytes(quiet*48)+tone*tail
+            parts=[]
+            with server.encoder() as start, server.encoder() as rest:
+                stream=server.EarlyFile(parts.append,start,rest)
+                buf=bytearray()
+                for i in range(0,len(source),4320):
+                    buf.extend(source[i:i+4320])
+                    stream.push(buf)
+                parts.append(stream.take(buf,len(buf)))
+            offset=0
+            raw=b''
+            files=0
+            for n,part in enumerate(parts):
+                self.assertEqual(part['part'],n)
+                raw+=base64.b64decode(part['audio'])
+                if 'seal' in part:
+                    self.assertEqual(part['seal'], {'bytes':len(raw),'crc':zlib.crc32(raw)})
+                    end=sum(p['ms'] for p in parts[:n+1])*48
+                    self.assertEqual(raw,server.encode(source[offset:end]+bytes(960)))
+                    if end<len(source):
+                        self.assertGreaterEqual(end//48,first+160)
+                        self.assertLessEqual(end//48,first+quiet-160)
+                    offset=end
+                    files+=1
+                    raw=b''
+            self.assertEqual(offset,len(source))
+            self.assertEqual(files,expected)
+
     def test_growing_file_matches_one_encode(self):
         for ms in (480, 3200, 3220, 9365, 73540):
             pcm = (bytes(range(256)) * (ms * 48 // 256 + 1))[:ms * 48]
