@@ -1,8 +1,8 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.28 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and defaults to downloading the full reply before playback, with no fixed reply duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.29 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and defaults to downloading the full reply before playback, with no fixed reply duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
-## Voice controls in 0.4.28
+## Voice controls in 0.4.29
 
 Tap **Speak** to record and **Stop & send** when you finish. **Cancel** discards the take. The existing 30-second limit still ends and submits a question. **Test mic** records locally for playback. It sends nothing until you select a phone or Muse action. No live recording reads or diagnostic overlays run.
 
@@ -12,11 +12,11 @@ The linked phone starts its status check when recording begins. Audio stays on t
 
 Version 0.4.28 reduces question upload size by removing packet metadata that the relay ignores. The original recording stays on the watch for local playback. With compatible recordings the private timing report shows the microphone's average Opus bitrate and the Bluetooth payload size. See [question packing](docs/streaming.md) for the measurements.
 
-Engine 24 sends replies at 10 kbps Opus to 0.4.27 and 0.4.28 in standard and Fast mode. The target stays fixed even on slow links. Earlier apps keep 18 kbps. See [delivery measurements](docs/streaming.md) for the listening comparison and test conditions.
+Engine 24 sends replies at 10 kbps Opus to 0.4.27 and later in standard and Fast mode. The target stays fixed even on slow links. Earlier apps keep 18 kbps. See [delivery measurements](docs/streaming.md) for the listening comparison and test conditions.
 
 ## Trying earlier playback
 
-Tap **Fast off** on the idle screen to switch it to **Fast on** before recording. Tap again to switch back. This experimental option resets when the page closes. The default single-file mode is the safest choice for uninterrupted playback.
+Tap **Fast off** on the idle screen to switch it to **Fast on** before recording. The enabled button has a bright background that follows the avatar palette. It stays on across replies and avatar refreshes. Tap again to switch back. This experimental option resets when the page closes. The default single-file mode is the safest choice for uninterrupted playback.
 
 With Fast on and a compatible relay, a reply may have one join after at least four seconds. The relay looks for at least 320 ms of quiet before speech resumes. Each file has an independent encoder and a verified length and checksum. The watch waits for at least 1.6 seconds of the next file before opening the first. The second file stays closed to playback until the complete ending arrives. If the first file finishes before that happens, **Buffering** appears. A small gap is possible as the player switches files. Without a suitable pause the reply stays in one file.
 
@@ -24,7 +24,7 @@ For a hardware comparison try a multi-sentence reply with a recognisable last wo
 
 ## Downloading and playing replies
 
-Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.28 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. With Fast off the watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
+Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.29 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. With Fast off the watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
 
 **Muse speaking** appears after the player confirms playback. **Play reply** plays the complete local reply from the beginning without contacting Muse. If a reply goes silent, compare the time it goes silent on the first play and on replay. The watch can detect some stalled player events but cannot tell whether its speaker is producing sound.
 
@@ -113,7 +113,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.28.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.29.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 
