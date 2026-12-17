@@ -23,8 +23,56 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         for bad in (b'', self.data[:-1], self.data*12, bytes(330)):
             with self.assertRaises(ValueError):
                 decode(bad)
+        reply = Reply()
+        reply.write(self.pcm)
+        self.assertEqual(reply.flush(), 0)
+        self.assertEqual(bytes(reply.audio), self.pcm)
         with self.assertRaises(Full):
             Reply().write(bytes(LIMIT + 10))
+
+    def test_control_stays_online_and_expires(self):
+        import server
+        async def connected(stop):
+            await stop.wait()
+        vm = dict(vm_id='chosen', vm_auth_token='test')
+        with patch('server.LinkSession.run',side_effect=connected) as run, \
+                patch('server.LinkSession.wait_transport_ready'), \
+                patch('server.LinkSession.wait_registered'):
+            try:
+                self.assertEqual(server.register(self.d,vm),{'status':'registered'})
+                active = server._current
+                self.assertTrue(active.worker.is_alive())
+                self.assertEqual(server.register(self.d,vm),{'status':'registered'})
+                self.assertIs(server._current,active)
+                self.assertEqual(server.register(dict(self.d,node_id='other'),vm),{'error':'Busy'})
+                run.assert_awaited_once()
+            finally:
+                server._current.until = 0
+                server._current.worker.join(3)
+            self.assertFalse(active.worker.is_alive())
+
+    @patch('server.muse_api.fetch_vms_with_status')
+    @patch('server.LinkSession.run')
+    @patch('server.LinkSession.wait_transport_ready')
+    @patch('server.LinkSession.wait_registered')
+    @patch('server.VoiceCall.run')
+    def test_probe(self, call, registered, ready, link, fetch):
+        fetch.return_value = ([dict(vm_id='chosen', vm_auth_token='test')], 200)
+        result = turn({'probe':True,'device':self.d})
+        self.assertEqual(result,{'registered':True,'status':'ready'})
+        registered.assert_awaited_once()
+        self.assertEqual(ready.await_count,2)
+        call.assert_not_called()
+        import server
+        server._current.worker.join(2)
+        registered.side_effect = ValueError('fake-secret')
+        result = turn({'probe':True,'device':self.d})
+        self.assertEqual(result['stage'],'register')
+        self.assertNotIn('fake-secret',str(result))
+        server._current.worker.join(2)
+        registered.side_effect = None
+        call.side_effect = ConnectionError('voice end-call was not acknowledged')
+        self.assertEqual(turn(self.payload)['reason'], 'end_call')
 
     @patch('server.muse_api.fetch_vms_with_status')
     @patch('server.muse_api.refresh_device_token')
@@ -38,8 +86,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     @patch('server.muse_api.fetch_vms_with_status')
     @patch('server.LinkSession.run')
     @patch('server.LinkSession.wait_transport_ready')
+    @patch('server.register', return_value={'status':'registered'})
     @patch('server.VoiceCall.run')
-    def test_reply(self, call, ready, link, fetch):
+    def test_reply(self, call, control, ready, link, fetch):
         fetch.return_value = ([dict(vm_id='chosen', vm_auth_token='test')], 200)
         async def fake(source, output):
             async for frame in source:

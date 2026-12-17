@@ -15,7 +15,7 @@ const codePattern = /^[0-9a-f]{12}$/
 const pathOf = req => new URL(req.url).pathname
 const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /,'')
 const appPaths = ['/status','/turn','/result']
-const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test']
+const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
 const busy = () => send({error:'Busy'},409)
 
 export default {
@@ -52,7 +52,25 @@ export class Room extends DurableObject {
     if (path === '/admin/check') {
       const phone = await store.get('phone')
       // The short code becomes a full hash only when the approved phone reconnects.
-      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone)})
+      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),last:this.last})
+    }
+    if (path === '/admin/probe') {
+      if (!current || this.lock) return busy()
+      this.lock = true
+      try {
+        const options = await req.json()
+        if (options.reload) {
+          // No call is active. An older PID 1 may ignore SIGTERM during rollout.
+          const engine = getContainer(this.env.ENGINE,'watch')
+          if ((await this.engine({health:true})).version !== 4) {
+            await engine.destroy()
+            return send({status:'restarting'})
+          }
+        }
+        const result = await this.invoke(current,{probe:true})
+        return send({status:result.status,registered:result.registered,error:result.error,
+          stage:result.stage,reason:result.reason})
+      } finally { this.lock = false }
     }
     if (path === '/admin/test') {
       const answer = await this.engine({audio:'AA=='})
@@ -107,18 +125,25 @@ export class Room extends DurableObject {
     return response.json()
   }
 
+  async invoke(current,args) {
+    const device = await vault(this.env.VAULT,null,current)
+    let result = await this.engine({...args,device})
+    if (result.rotate) {
+      Object.assign(device,result.rotate)
+      await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
+      result = await this.engine({...args,device})
+    }
+    return result
+  }
+
   async run(job,current,audio) {
     try {
-      const device = await vault(this.env.VAULT,null,current)
-      let result = await this.engine({audio,device})
-      if (result.rotate) {
-        Object.assign(device,result.rotate)
-        await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
-        result = await this.engine({audio,device})
-      }
+      const result = await this.invoke(current,{audio})
+      this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply'}
       job.result = result.audio && result.audio.length <= 131072 ?
         {audio:result.audio,ms:result.ms} : {error:result.error || 'No reply'}
     } catch {
+      this.last = {status:'Relay failed'}
       job.result = {error:'Relay failed'}
     } finally {
       this.lock = false

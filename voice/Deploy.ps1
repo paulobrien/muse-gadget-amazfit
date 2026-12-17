@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Email)
+param([Parameter(Mandatory)][string]$Email,[switch]$IdleUpdate)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $wrangler='./node_modules/.bin/wrangler.cmd'
@@ -19,7 +19,9 @@ if(!(Test-Path $keys)){
     foreach ($k in 'ADMIN','VAULT'){$secret[$k]=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()}
     $secret|ConvertTo-Json|Set-Content -Encoding utf8NoBOM -Path $keys
 }
-$deploy=& $wrangler deploy --secrets-file $keys 2>&1|Out-String
+$flags = @()
+if ($IdleUpdate) { $flags = @('--durable-objects-code-update-mode','immediate','--containers-rollout','immediate') }
+$deploy=& $wrangler deploy --secrets-file $keys @flags 2>&1|Out-String
 if ($LASTEXITCODE -or $deploy -notmatch 'https://muse-watch-voice\.[a-z0-9-]+\.workers\.dev'){
   $deploy -split '\r?\n'|Where-Object {$_ -match 'ERROR|failed|invalid|not found|not supported' -and $_ -notmatch 'token|secret|bearer|[0-9a-f]{32}'}|Select-Object -Last 10
   throw 'Voice deployment failed'

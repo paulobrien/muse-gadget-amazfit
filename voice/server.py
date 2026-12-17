@@ -3,6 +3,10 @@ import asyncio
 import base64
 import json
 import logging
+import signal
+import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from musegadget import __version__, muse_api, server_hosts, tls
@@ -17,6 +21,10 @@ LIMIT = 16 * 48000
 class Reply:
     def __init__(self):
         self.audio = bytearray()
+
+    def flush(self):
+        # Like the SDK's WAV sink, there is no pending hardware queue.
+        return 0
 
     def write(self, data):
         self.audio.extend(data[:LIMIT-len(self.audio)])
@@ -33,30 +41,92 @@ async def frames(pcm):
         yield pcm[i:i + FRAME_BYTES]
 
 
-async def ask(device, vm, pcm):
+class Presence:
+    """Keep the SDK control connection separate from the single-turn media connection."""
+    def __init__(self, device, vm):
+        self.owner = (device['node_id'], muse_api.vm_session_id(vm))
+        self.ready = threading.Event()
+        self.result = {'error':'Call failed','stage':'register'}
+        self.until = time.monotonic() + 75
+        # The long-lived control task needs no device access or refresh token.
+        identity = {k:device[k] for k in ('node_id','noise_host')}
+        self.worker = threading.Thread(target=self.run,args=(identity,vm),daemon=True)
+        self.worker.start()
+
+    def run(self, identity, vm):
+        try:
+            self.result = asyncio.run(ask(identity,vm,None,presence=self))
+        except Exception as exc:
+            self.result = {'error':'Call failed','stage':'register','reason':failure_code(exc)}
+        finally:
+            self.ready.set()
+
+    def ack(self):
+        self.result = {'status':'registered'}
+        self.ready.set()
+
+
+_current = None
+_guard = threading.Lock()
+
+
+def register(device, vm):
+    global _current
+    with _guard:
+        if _current is not None and _current.worker.is_alive():
+            if _current.owner != (device['node_id'],muse_api.vm_session_id(vm)):
+                return {'error':'Busy'}
+            _current.until = time.monotonic() + 75
+        else:
+            _current = Presence(device,vm)
+        current = _current
+    if not current.ready.wait(30):
+        return {'error':'Registration timeout'}
+    return current.result
+
+
+async def ask(device, vm, pcm, *, presence=None):
+    register = presence is not None
     node = device['node_id']
     link = LinkSession(
         noise_host=server_hosts.noise_host(device['noise_host']),
         vm_id=muse_api.vm_session_id(vm), vm_auth_token=vm['vm_auth_token'],
-        app_id='hatch-web', register_device=False,
-        device=DeviceDescription(node, 'Muse Mic', __version__, {}),
+        app_id=None if register else 'hatch-web', register_device=register,
+        device=DeviceDescription(node, 'Muse Mic', __version__, {}, model_id='muse-mic-zepp',
+                                 model_name='Amazfit Active 3 Premium'),
         run_command=lambda *args: {'ok': False, 'error': 'unsupported command'},
     )
     stop = asyncio.Event()
     task = asyncio.create_task(link.run(stop))
     reply = Reply()
+    stage = 'transport'
     try:
-        await link.wait_transport_ready(12)
+        await link.wait_transport_ready(15)
+        if register:
+            stage = 'register'
+            await link.wait_registered(12)
+            presence.ack()
+            while not task.done() and time.monotonic() < presence.until:
+                await asyncio.wait([task],timeout=1)
+            return {'status': 'registered'}
+        if pcm is None:
+            return {'status': 'ready'}
+        stage = 'voice'
         call = VoiceCall(link, device_id=node, half_duplex=True, idle_timeout=7,
                          overall_timeout=35, cleanup_timeout=3)
         try:
             await call.run(frames(pcm), reply)
         except Full:
             pass
+    except Exception as exc:
+        return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
         stop.set()
         try:
-            await asyncio.wait_for(task, 3)
+            outcome = await asyncio.wait_for(task, 4)
+            if outcome is not None and getattr(outcome,'value',None) in (
+                    'auth_rejected', 'forbidden', 'unreachable', 'unpaired'):
+                raise ConnectionError(outcome.value)
         except TimeoutError:
             pass
     if not reply.audio:
@@ -65,11 +135,30 @@ async def ask(device, vm, pcm):
             'ms': len(reply.audio) // 48}
 
 
+# No exception messages, HTTP bodies, credentials or speech cross the admin API.
+def failure_code(exc):
+    known = {
+        'voice readiness timed out':'voice_timeout',
+        'voice response ended before readiness':'voice_eof',
+        'voice session failed':'voice_rejected',
+        'voice end-call was not acknowledged':'end_call',
+        'voice playback buffer full':'playback_full',
+        'Noise transport did not become ready':'noise_unavailable',
+        'session ended before registration':'register_closed',
+    }
+    return known.get(str(exc),type(exc).__name__)
+
+
 def turn(payload):
-    try:
-        pcm = decode(base64.b64decode(payload['audio'], validate=True))
-    except (ValueError, KeyError, TypeError):
-        return {'error': 'Clip format'}
+    if payload.get('health') is True:
+        return {'version':4}
+    probe = payload.get('probe') is True
+    pcm = None
+    if not probe:
+        try:
+            pcm = decode(base64.b64decode(payload['audio'], validate=True))
+        except (ValueError, KeyError, TypeError):
+            return {'error': 'Clip format'}
     d = payload['device']
     if not server_hosts.api_allowed(d['api_url_v2']) or not server_hosts.noise_allowed(d['noise_host']):
         return {'error': 'Muse host'}
@@ -87,9 +176,16 @@ def turn(payload):
     if len(matches) != 1:
         return {'error': 'Check Muse VM'}
     try:
-        return asyncio.run(ask(d, matches[0], pcm))
-    except Exception:
-        return {'error': 'Call failed'}
+        control = register(d,matches[0])
+        if control.get('status') != 'registered':
+            return control
+        result = asyncio.run(ask(d, matches[0], pcm))
+        if probe:
+            result['registered'] = True
+        return result
+    except Exception as exc:
+        reason = str(exc) if str(exc) in ('auth_rejected','forbidden','unreachable','unpaired') else failure_code(exc)
+        return {'error': 'Call failed', 'stage':'session', 'reason':reason}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,4 +210,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     tls.client_context()
+    # PID 1 must handle SIGTERM for Cloudflare to retire idle instances promptly.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     ThreadingHTTPServer(('0.0.0.0', 8080), Handler).serve_forever()

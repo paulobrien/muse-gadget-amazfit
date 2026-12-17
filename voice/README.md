@@ -16,6 +16,8 @@ Get-Content -Raw voice/test_audio.py | docker run --rm -i --network none muse-wa
 ./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
 ```
 
+For an idle update with no turn in flight, add `-IdleUpdate` to the deploy command to update the Durable Object and Container together. Normal deployment may defer active object changes. Check the version and run the registration probe before testing a new release.
+
 Deploy creates Windows user-only files under `$HOME/AppData/Local/MuseGadget/WatchVoice`. Keep worker.json private and backed up securely. It holds separate random administration and vault keys that go into Cloudflare secrets. Do not regenerate the vault key on a normal update. The Worker host goes in host.txt and in the ignored endpoint module. Only the public URL gets packaged by Zeus.
 
 ## First use
@@ -24,7 +26,15 @@ Run `.local/pair-venv/Scripts/python.exe voice/authorise.py` to approve the fing
 
 Run `.local/pair-venv/Scripts/python.exe voice/pair_watch.py --probe` with Bluetooth on before entering any SDK token. Native Windows requires connectable advertising of the full Muse UUID. A successful short-UUID test alone is insufficient. If the full test passes, rerun without `--probe`. **Use only the masked setup window for the SDK token.**
 
-An alternative is `voice/pair_watch.py --wsl` with Ubuntu in WSL, Python D-Bus, GI, cryptography, BlueZ and a working BLE peripheral adapter assigned exclusively to Ubuntu. Use this only after arranging USB sharing and verifying that BlueZ has the adapter. Detach and unshare it after setup. The Python transport sends only BLE packets to Ubuntu.
+A successful native advertisement still may not appear in Muse. The tested pairing route on this PC is `voice/pair_watch.py --wsl` with Ubuntu in WSL, Python D-Bus, GI, cryptography, BlueZ and a working BLE peripheral adapter assigned exclusively to Ubuntu. Use this only after arranging USB sharing and verifying that BlueZ has the adapter. Detach and unshare it after setup. The Python transport sends only BLE packets to Ubuntu. The Intel 8087:0026 adapter here needed the BlazarU driver in Microsoft's 6.18 kernel. WSL 6.6.87.2 rejected hardware variant 29. Windows reported an active advertisement but the phone only found the gadget using BlueZ. The pairing used a temporary kernel, an Ubuntu-only USB firewall rule and USB passthrough. No such setup is needed for everyday use.
+
+The pairing helper verifies the selected VM before saving. To check the authenticated connection from this PC, run the following from the repository root while the relay is idle. It requests registration and opens the voice transport without starting a call.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{}))"
+```
+
+Expect `registered` to be true and `status` to be `ready`. This confirms a Muse server acknowledgement. Phone UI visibility is a separate check. The relay keeps a distinct registration connection for up to 75 seconds after a request. It advertises no executable commands. It does not maintain a permanent online presence. Subsequent watch questions renew registration.
 
 Use a trusted environment for community-device pairing. In Muse open **Settings → Devices → Developer mode → Allow community devices**. Tap **+**, select the new device, confirm it and choose **Already online** if prompted. The window lasts ten minutes. The setup process verifies the leased VM and sends the new node ID, device tokens, VM ID and approved host settings to the relay. The SDK token stays in the setup process. The relay rejects attempts to overwrite an existing identity. Revoke an unwanted device in Muse. A revoked pairing needs deliberate vault removal before pairing again.
 
@@ -32,5 +42,5 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 
 - Verify the public health response, rejection of unauthorised requests, phone challenge and authenticated container test. The container test rejects malformed synthetic input before looking up a VM.
 - The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
-- Live voice still needs a separate first-use test. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
+- The live synthetic test returned 3960 ms of Opus audio. Confirm actual watch playback separately. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
 - Cold starts, real-time playback into the call and Muse's silence detection add latency. The prototype intentionally caps the response and does not keep a call open between questions.

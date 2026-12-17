@@ -18,7 +18,7 @@ def admin(action, data):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):
             return None
-    with urllib.request.build_opener(NoRedirect).open(request,timeout=15) as response:
+    with urllib.request.build_opener(NoRedirect).open(request,timeout=65 if action == 'probe' else 15) as response:
         return json.load(response)
 
 

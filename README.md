@@ -1,11 +1,11 @@
 # Muse Mic for Amazfit Active 3 Premium
 
-Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. The new Muse path still needs a paired-device test.
+Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. The paired relay returned voice audio in a synthetic test. On-watch playback is a separate check.
 
 ## Install and test
 
 1. Keep Zepp open with the watch connected. In [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/), scan the preview QR and open Muse Mic.
-2. Tap **Link phone**. Enter the displayed 12-character fingerprint in the local Windows approval tool. Approve only the code on your own watch. Tap **Link phone** again. **Pair Muse** means the phone is approved but the relay needs its own Muse identity. **Muse ready** means both are registered.
+2. Tap **Link phone**. Enter the displayed 12-character fingerprint in the local Windows approval tool. Approve only the code on your own watch. Tap **Link phone** again. **Pair Muse** means the phone is approved but the relay needs its own Muse identity. **Muse ready** means the relay has both the approved phone and the device pairing. Ask Muse opens a temporary connection. The phone app may show the device offline between uses.
 3. Before trying voice, end other Muse calls. A new voice session can replace an existing call. Tap **Record**, ask a short question, then tap **Stop**. Use **Play local** to check the recording.
 4. Tap **Ask Muse** to send the clip. Keep both apps open. The reply should play automatically, with **Play reply** available afterwards. **Cancel** stops further watch transfers and playback. It cannot recall an uploaded question.
 5. Tap **Delete** to clear the local clips before another turn. Closing the app and opening it also attempt cleanup.
