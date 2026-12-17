@@ -1,0 +1,125 @@
+import { Container, getContainer } from '@cloudflare/containers'
+import { DurableObject } from 'cloudflare:workers'
+import { random, digest, vault } from './vault.js'
+
+export class Voice extends Container {
+  defaultPort = 8080
+  sleepAfter = '90s'
+  enableInternet = true
+}
+
+const send = (body, status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store'}})
+const reject = () => send({error:'Access denied'},403)
+const keyPattern = /^[0-9a-f]{64}$/
+const codePattern = /^[0-9a-f]{12}$/
+const pathOf = req => new URL(req.url).pathname
+const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /,'')
+const appPaths = ['/status','/turn','/result']
+const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test']
+const busy = () => send({error:'Busy'},409)
+
+export default {
+  async fetch(req,env) {
+    try {
+      const url = new URL(req.url)
+      const path = url.pathname
+      if (url.protocol !== 'https:' || url.search) return reject()
+      if (req.method === 'GET' && path === '/health') return send({version:'0.3.0'})
+      if (req.method !== 'POST') return reject()
+      if (path === '/link') {
+        const key = random()
+        return send({key,code:(await digest(key)).slice(0,12)})
+      }
+      if (!keyPattern.test(token(req))) return reject()
+      if (adminPaths.includes(path)) {
+        if (!keyPattern.test(env.ADMIN) || !crypto.subtle.timingSafeEqual(
+          new TextEncoder().encode(token(req)), new TextEncoder().encode(env.ADMIN))) return reject()
+      } else if (!appPaths.includes(path)) return reject()
+      const n = Number(req.headers.get('Content-Length') || -1)
+      if (n < 0 || n > (path === '/turn' ? 132000 : 30000)) return send({error:'Clip size'},413)
+      return await env.ROOM.get(env.ROOM.idFromName('watch')).fetch(req)
+    } catch { return send({error:'Relay offline'},503) }
+  }
+}
+
+export class Room extends DurableObject {
+  job = null
+  lock = false
+  async fetch(req) {
+    const path = pathOf(req)
+    const store = this.ctx.storage
+    const current = await store.get('device')
+    if (path === '/admin/check') return send({paired:!!current,linked:!!await store.get('phone')})
+    if (path === '/admin/test') {
+      const answer = await this.engine({audio:'AA=='})
+      return send({codec:answer.error === 'Clip format'})
+    }
+    const body = await req.json()
+    if (path === '/admin/phone') {
+      if (!codePattern.test(body.code) || this.lock) return busy()
+      this.job = null
+      await store.put('phone',body.code)
+      return send({ok:true})
+    }
+    if (path === '/admin/pair') {
+      if (current || this.lock) return busy()
+      const fields = ['node_id','access_token','refresh_token','api_url_v2','noise_host','vm_id']
+      if (!fields.every(k => typeof body[k] === 'string') ||
+          !body.access_token || !body.refresh_token || !body.vm_id || !body.node_id) return reject()
+      this.lock = true
+      try {
+        await store.put('device',await vault(this.env.VAULT,Object.fromEntries(fields.map(k=>[k,body[k]]))))
+        return send({ok:true})
+      } finally { this.lock = false }
+    }
+    const fingerprint = await digest(token(req))
+    const code = fingerprint.slice(0,12)
+    const allowed = await store.get('phone')
+    if (allowed !== fingerprint && allowed !== code) return send({code})
+    if (allowed === code) await store.put('phone',fingerprint)
+    if (!current) return send({error:'Pair Muse'})
+    if (path === '/status') return send({ready:true})
+    if (path === '/result') {
+      const job = this.job
+      if (!job || job.id !== body.id || job.user !== fingerprint || job.expires <= Date.now())
+        return send({error:'Reply expired'})
+      if (!job.result) return send({waiting:true})
+      this.job = null
+      return send(job.result)
+    }
+    if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
+    if (typeof body.audio !== 'string' || !body.audio || body.audio.length > 131072) return send({error:'Clip size'})
+    this.lock = true
+    const job = this.job = {id:random(),user:fingerprint,expires:Date.now()+105000}
+    this.ctx.waitUntil(this.run(job,current,body.audio))
+    return send({id:job.id})
+  }
+
+  async engine(payload) {
+    const request = new Request('http://voice/turn',{method:'POST',body:JSON.stringify(payload),
+      headers:{'content-type':'application/json'},signal:AbortSignal.timeout(80000)})
+    const response = await getContainer(this.env.ENGINE,'watch').fetch(request)
+    if (!response.ok) throw Error('Engine failed')
+    return response.json()
+  }
+
+  async run(job,current,audio) {
+    try {
+      const device = await vault(this.env.VAULT,null,current)
+      let result = await this.engine({audio,device})
+      if (result.rotate) {
+        Object.assign(device,result.rotate)
+        await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
+        result = await this.engine({audio,device})
+      }
+      job.result = result.audio && result.audio.length <= 131072 ?
+        {audio:result.audio,ms:result.ms} : {error:result.error || 'No reply'}
+    } catch {
+      job.result = {error:'Relay failed'}
+    } finally {
+      this.lock = false
+      job.expires = Date.now()+25000
+      setTimeout(()=>{ if (this.job === job) this.job = null },25000)
+    }
+  }
+}

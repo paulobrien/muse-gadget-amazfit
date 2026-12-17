@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const stage = mkdtempSync(join(tmpdir(), 'muse-mic-'))
 const files = [
   'app.js', 'app.json', 'package.json', 'lib/session.js', 'lib/view.js', 'page/index.js',
-  'app-side/index.js', 'lib/bridge.js', 'lib/packet.js',
+  'app-side/index.js', 'app-side/relay.js', 'app-side/endpoint.js', 'lib/voice.js', 'lib/bridge.js', 'lib/packet.js',
   ...['package.json', 'LICENSE.txt', 'dist/zml-app.js', 'dist/zml-page.js', 'dist/zml-side.js']
     .map(file => 'node_modules/@zeppos/zml/' + file),
   'assets/active-3-premium/icon.png', 'assets/active-3-premium/signal.png'

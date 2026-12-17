@@ -42,7 +42,7 @@ function environment(globals, native = {}) {
   }
 }
 
-test('Zepp page and side service exchange a multi-packet recording over simulated BLE', { timeout: 5000 }, async () => {
+test('Zepp page and side service exchange a recording and a distinct Muse response over simulated BLE', { timeout: 5000 }, async () => {
   const peerSocket = new EventEmitter()
   const messages = new EventEmitter()
   const events = new EventEmitter()
@@ -53,11 +53,28 @@ test('Zepp page and side service exchange a multi-packet recording over simulate
   let sends = 0, replies = 0
   const log = { getLogger: () => ({ debug() {}, info() {}, warn() {}, log() {}, error() {} }) }
   const port = 15
+  let savedKey, approved = false, polls = 0, uploaded
+  settingsStorage.getItem = () => savedKey
+  settingsStorage.setItem = (_,key) => { savedKey = key }
+  const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
+  const sample = Buffer.from(audio).reverse()
   const phone = environment({
+    fetch: async ({url,headers,body}) => {
+      if (url.endsWith('/link')) return {body:{key:'a'.repeat(64)}}
+      assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
+      if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
+      if (url.endsWith('/turn')) {
+        uploaded = Buffer.from(JSON.parse(body).audio,'base64')
+        return {body:'{"id":"job"}'}
+      }
+      assert.ok(url.endsWith('/result'))
+      assert.equal(JSON.parse(body).id,'job')
+      return {body:polls++?{audio:sample.toString('base64'),ms:1800}:{waiting:true}}
+    },
     sideService: { appInfo: { app: { appName: 'Muse Mic' } } },
     Logger: log, messaging: { peerSocket }, settings: { settingsStorage },
     getApp: () => ({ port2: port }), AppSideService: config => { side = config }
-  })
+  }, { './endpoint.js': {endpoint:'https://test.invalid'} })
   // Zepp's phone runtime handles the handshake and strips the 16-byte device
   // envelope on the way in. It restores it when a peerSocket message returns.
   function deliver(bytes) {
@@ -91,7 +108,6 @@ test('Zepp page and side service exchange a multi-packet recording over simulate
     onMessage: (name, fn) => messages.on(name, fn),
     offMessage: (name, fn) => messages.off(name, fn)
   }
-  const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
   const device = {
     '@zos/app': osApp, '@zos/ble': ble,
     '@zos/utils': { log, EventBus: EventEmitter, px: n => n },
@@ -144,7 +160,8 @@ test('Zepp page and side service exchange a multi-packet recording over simulate
     __$$R$$__: name => device[name] || {},
     getApp: () => ({ _options: app }),
     App: o => { app = o }, Page: o => { page = o },
-    setInterval: fn => { timer = fn; return 1 }, clearInterval: () => { timer = null }
+    setInterval: (fn,ms) => { if (ms > 100) return setInterval(fn,10); timer = fn; return 1 },
+    clearInterval: id => { if (id === 1) timer = null; else clearInterval(id) }
   }, device)
   const shown = () => widgets.filter(w => w.visible && w.text).map(w => w.text)
   function tap(text) {
@@ -177,6 +194,32 @@ test('Zepp page and side service exchange a multi-packet recording over simulate
     assert.ok(shown().includes('Reply verified'))
     tap('Delete')
     assert.equal(files.size, 0)
+    const waitFor = async text => {
+      for (let i=0;i<100;i++) {
+        if (shown().includes(text)) return
+        await new Promise(resolve=>setTimeout(resolve,10))
+      }
+      assert.fail('Missing '+text+' in '+shown())
+    }
+    tap('Link phone')
+    await waitFor('1234AB 789DEF')
+    assert.equal(uploaded,undefined)
+    approved = true
+    tap('Link phone')
+    await waitFor('Muse ready')
+    tap('Record')
+    timer()
+    tap('Stop')
+    timer()
+    assert.equal(uploaded,undefined)
+    tap('Ask Muse')
+    await waitFor('Muse reply')
+    assert.deepEqual(uploaded,Buffer.from(audio))
+    assert.equal(polls,2)
+    assert.equal(played,'data://muse-reply.opus')
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
+    tap('Delete')
+    assert.equal(files.size,0)
   } finally {
     page?.onDestroy?.()
     app?.onDestroy?.()

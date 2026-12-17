@@ -14,3 +14,8 @@ build/
 *.key
 *.p12
 .DS_Store
+.wrangler/
+.dev.vars*
+__pycache__/
+voice/.sdk/
+app-side/endpoint.js

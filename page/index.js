@@ -1,3 +1,4 @@
+import { VOICE_FILE } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
 import { statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
@@ -22,7 +23,8 @@ function eraseFile(path) {
 
 function erase() {
   const original = eraseFile(FILE)
-  return eraseFile(RETURN_FILE) && original
+  const reply = eraseFile(VOICE_FILE)
+  return eraseFile(RETURN_FILE) && original && reply
 }
 
 function awake(active) {
@@ -40,7 +42,7 @@ function awake(active) {
 let session
 Page(BasePage({
   build() {
-    const render = buildView(() => session.main(), () => session.remove(), () => session.phone())
+    const render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse())
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
@@ -48,6 +50,10 @@ Page(BasePage({
       size, erase, awake,
       request: (data, options) => this.request(data, options),
       read: (path = FILE) => readFileSync({ path }),
+      writeVoice: data => {
+        if (!eraseFile(VOICE_FILE)) throw Error('Cannot replace voice reply')
+        writeFileSync({ path: VOICE_FILE, data })
+      },
       writeReturn: data => {
         if (!eraseFile(RETURN_FILE)) throw Error('Cannot replace previous reply')
         writeFileSync({ path: RETURN_FILE, data })

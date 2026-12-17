@@ -1,0 +1,36 @@
+# Voice relay and pairing
+
+The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The existing avatar service has separate storage and credentials.
+
+## Build and deploy from the project root
+
+Use PowerShell 7, Node 24, Docker Desktop with Linux containers, Windows Python 3.13 and a Wrangler login on the intended Workers Paid account. Use a local upstream SDK checkout containing the revision in Stage.ps1.
+
+```powershell
+npm ci --prefix voice
+./voice/Stage.ps1 -Sdk ../muse-gadget/sdk
+python -m venv .local/pair-venv
+.local/pair-venv/Scripts/python.exe -m pip install -r voice/requirements-win.txt
+docker build -t muse-watch-voice:local voice
+Get-Content -Raw voice/test_audio.py | docker run --rm -i --network none muse-watch-voice:local python -B -
+./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
+```
+
+Deploy creates Windows user-only files under `$HOME/AppData/Local/MuseGadget/WatchVoice`. Keep worker.json private and backed up securely. It holds separate random administration and vault keys that go into Cloudflare secrets. Do not regenerate the vault key on a normal update. The Worker host goes in host.txt and in the ignored endpoint module. Only the public URL gets packaged by Zeus.
+
+## First use
+
+Run `.local/pair-venv/Scripts/python.exe voice/authorise.py` to approve the fingerprint from **Link phone**. The code identifies the Zepp installation. Approving a replacement removes the previous phone's access. The Worker stores the full SHA-256 fingerprint after the first matching connection.
+
+Run `.local/pair-venv/Scripts/python.exe voice/pair_watch.py --probe` with Bluetooth on before entering any SDK token. Native Windows requires connectable advertising of the full Muse UUID. A successful short-UUID test alone is insufficient. If the full test passes, rerun without `--probe`. **Use only the masked setup window for the SDK token.**
+
+An alternative is `voice/pair_watch.py --wsl` with Ubuntu in WSL, Python D-Bus, GI, cryptography, BlueZ and a working BLE peripheral adapter assigned exclusively to Ubuntu. Use this only after arranging USB sharing and verifying that BlueZ has the adapter. Detach and unshare it after setup. The Python transport sends only BLE packets to Ubuntu.
+
+Use a trusted environment for community-device pairing. In Muse open **Settings → Devices → Developer mode → Allow community devices**. Tap **+**, select the new device, confirm it and choose **Already online** if prompted. The window lasts ten minutes. The setup process verifies the leased VM and sends the new node ID, device tokens, VM ID and approved host settings to the relay. The SDK token stays in the setup process. The relay rejects attempts to overwrite an existing identity. Revoke an unwanted device in Muse. A revoked pairing needs deliberate vault removal before pairing again.
+
+## Checks and limits
+
+- Verify the public health response, rejection of unauthorised requests, phone challenge and authenticated container test. The container test rejects malformed synthetic input before looking up a VM.
+- The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
+- Live voice still needs a separate first-use test. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
+- Cold starts, real-time playback into the call and Muse's silence detection add latency. The prototype intentionally caps the response and does not keep a call open between questions.

@@ -1,0 +1,63 @@
+import { endpoint } from './endpoint.js'
+
+const KEY = 'voice-v1'
+let flight
+let expiry
+
+function clear() {
+  if (expiry) clearTimeout(expiry)
+  expiry = flight = null
+}
+
+async function post(path, key, payload) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (key) headers.Authorization = 'Bearer ' + key
+  const response = await fetch({url: endpoint + path, method: 'POST', headers, body: JSON.stringify(payload || {})})
+  return typeof response.body === 'string' ? JSON.parse(response.body) : response.body
+}
+
+export async function relay(msg) {
+  const storage = settings.settingsStorage
+  let key = storage.getItem(KEY)
+  if (msg.op === 'start') {
+    clear()
+    if (!key) {
+      const link = await post('/link')
+      if (!/^[0-9a-f]{64}$/.test(link.key)) throw Error()
+      storage.setItem(KEY, link.key)
+      key = link.key
+    }
+    const check = await post('/status',key)
+    if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
+    if (msg.size > 98304 || msg.size < 1) return {error:'Clip size'}
+    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0}
+    expiry = setTimeout(clear,130000)
+    return {ready:true}
+  }
+  const f = flight
+  if (!f || f.id !== msg.id || !key) return {error:'Try again'}
+  if (msg.op === 'cancel') { clear(); return {} }
+  if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= 2800) {
+    f.audio += msg.chunk
+    if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
+    if (f.audio.length !== f.encoded) return {next:f.audio.length}
+    const result = await post('/turn',key,{audio:f.audio})
+    f.audio = ''
+    f.job = result.id
+    return f.job ? {waiting:true} : {error:result.error || 'Link phone'}
+  }
+  if (msg.op === 'get' && f.job && f.offset === msg.at) {
+    if (!f.audio) {
+      const result = await post('/result',key,{id:f.job})
+      if (result.waiting) return {waiting:true}
+      if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
+      f.audio = result.audio
+      f.ms = result.ms
+    }
+    const chunk = f.audio.slice(f.offset,f.offset+2600)
+    f.offset += chunk.length
+    if (f.offset === f.audio.length && f === flight) clear()
+    return {chunk,total:f.audio.length,ms:f.ms,at:msg.at}
+  }
+  return {error:'Link lost'}
+}
