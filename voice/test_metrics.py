@@ -27,6 +27,14 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(measurements(dict(uploadMs=500, totalMs=1000, servedMs=600))['deliveryFloor'], 0)
         self.assertNotIn('remaining', measurements(dict(totalMs=1, firstDataMs=2)))
 
+    def test_reception_comparisons(self):
+        delayed = measurements(dict(totalMs=14800, relayMs=13600, receivingMs=10200, replyMs=4200))
+        self.assertEqual(delayed['excess'], 6000)
+        self.assertEqual(delayed['outsideRelay'], 1200)
+        self.assertEqual(measurements(dict(receivingMs=200, replyMs=1200))['excess'], 0)
+        self.assertNotIn('excess', measurements(dict(replyMs=800)))
+        self.assertNotIn('outsideRelay', measurements(dict(totalMs=100, relayMs=120)))
+
     def test_distribution(self):
         turns = [dict(minute=100, outcome='reply', totalMs=i*1000, startMs=300,
                       down=3.5, controlReused=i%2==0, relayMs=500) for i in range(1, 11)]

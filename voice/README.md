@@ -71,6 +71,17 @@ The median and nearest-rank 90th percentile use only the available samples for e
 
 Run `npm test` with Node 24 for the synthetic transfer and SQLite retention tests and `.local/pair-venv/Scripts/python.exe -B voice/test_metrics.py` for the report tests.
 
+## Interpreting transfer performance
+
+The local report computes two comparisons from existing counters. **Excess** is the positive part of the time from first audible audio to last audible audio minus the whole reply duration. A high value warrants checking for pauses upstream of the watch. It cannot identify whether the provider, network, SDK or relay caused them. **Saved time outside relay** subtracts the relay interval from the time to save the reply. It includes phone and watch overhead. Most of the download can overlap generation and will already be inside the relay interval. The control and media connections also overlap.
+
+### Offline observations for 0.4.19
+
+- With the engine 18 container isolated from the network, a 5.48 s synthetic SDK response delivered in 400 ms batches at 25 ms intervals took 338 ms from first to last audible data. Inserting a 2.5 s delay increased this interval to 2830 ms. Both reconstructed Opus outputs matched a complete encode. Always pace synthetic bursts within the SDK playback queue.
+- One 11.8 s synthetic speech fixture produced 26,263 compact packet bytes at 18 kbps, 24,074 at 16, 21,822 at 14 and 17,759 at 12. These counts exclude the two-byte group size. At 14 kbps, all eight 1.6 s or shorter batches fit in one binary message each. At 18 kbps, sending the batches separately took 13 messages. Queue coalescing changes the count. Speech quality still needs a listening comparison.
+- Each direction currently waits for an acknowledgement before sending the next 3456-byte payload. Multiple outstanding requests could hide scheduling delays but would share one link. At an assumed 9 kB/s effective upload and 120 ms fixed delay per message, an ideal two-request window lowered the simulated transfer from 2.97 s to 2.13 s for the same sample. At zero fixed delay it saved nothing. This model assumes ordered delivery, a shared serial link and no packet loss. It is not an on-watch benchmark.
+- If reads during recording work, local phone staging with a final confirmation could overlap most of a long upload. The phone would need to discard cancelled and expired buffers, verify the final file and submit exactly once. This build keeps audio on the watch during capture. The relay still uses a 75 s control reuse window and 90 s container idle period.
+
 ## Reply latency
 
 The timing measurements below used the 0.3.0 watch and phone. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The original measurements used normal speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.

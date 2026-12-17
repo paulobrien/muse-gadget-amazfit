@@ -14,6 +14,7 @@ def measurements(row):
     for field, end, start in [('waiting', 'firstDataMs', 'uploadMs'),
                               ('remaining', 'totalMs', 'firstDataMs'),
                               ('overhead', 'relayMs', 'engineMs'),
+                              ('outsideRelay', 'totalMs', 'relayMs'),
                               ('queue', 'servedMs', 'relayMs')]:
         if start in values and end in values and values[end] >= values[start]:
             values[field] = values[end] - values[start]
@@ -21,6 +22,10 @@ def measurements(row):
     # Its return journey makes this a conservative estimate without clock sync.
     if all(k in values for k in ('totalMs', 'uploadMs', 'servedMs')):
         values['deliveryFloor'] = max(0, values['totalMs'] - values['uploadMs'] - values['servedMs'])
+    # These are comparisons of elapsed intervals. They are not additional
+    # latency components, nor can they identify where a network stall happened.
+    if 'receivingMs' in values and 'replyMs' in values:
+        values['excess'] = max(0, values['receivingMs'] - values['replyMs'])
     return values
 
 
@@ -50,11 +55,15 @@ def summary(report, days=30, recent=5, now=None):
         ('  First data to saved reply', 'remaining'), ('Saved reply to player start', 'startMs'),
         ('Relay total', 'relayMs'), ('  Outside container processing', 'overhead'),
         ('  First streamed clip', 'firstClipMs'),
+        ('  VM lookup', 'lookupMs'), ('  Media transport', 'transportMs'),
+        ('  Control registration', 'controlMs'),
         ('  Engine', 'engineMs'), ('  Connection', 'connectMs'),
         ('  Voice setup to first sound', 'firstAudioMs'),
         ('  First to last sound', 'receivingMs'), ('  Last sound to close', 'tailMs'),
         ('Relay done to final poll', 'queue'),
         ('Final delivery lower bound', 'deliveryFloor'),
+        ('Saved time outside relay', 'outsideRelay'),
+        ('Reception beyond audio duration', 'excess'),
         ('Question length', 'clipMs'),
         ('Answer length', 'replyMs')]:
         add(label, field)
@@ -64,13 +73,13 @@ def summary(report, days=30, recent=5, now=None):
     add('Upload kB/s', 'up', divisor=1)
     add('Download kB/s', 'down', divisor=1)
     if turns and recent:
-        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start']
+        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess']
         for turn in turns[:recent]:
             dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
             outcome = turn['outcome'] if turn['outcome'] in ('reply', 'failed', 'cancelled') else '?'
             row = measurements(turn)
             parts = [f"{row[field]/1000:9.2f}" if field in row else '        -'
-                     for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay')]
+                     for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay', 'excess')]
             lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts))
     return '\n'.join(lines)
 

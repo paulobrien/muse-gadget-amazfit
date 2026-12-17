@@ -640,3 +640,74 @@ test('only completed downloads can play, including long answers and legacy multi
     d.app.close()
   }
 })
+
+function activeFile(d) {
+  const samples=[]
+  d.readChunk=(at,n)=>Uint8Array.from(samples.slice(at,at+n)).buffer
+  d.start()
+  d.app.toggleAuto()
+  return (active,ms,toc=104)=>{
+    for (let i=0;i<ms;i+=100) {
+      for (let j=0;j<5;j++) samples.push(0,0,0,3,0,0,0,0,toc,active?128:0,0)
+      d.file=samples.length
+      d.advance(100)
+    }
+  }
+}
+
+test('voice activity requires speech then 1.6 seconds of fresh quiet, with manual stop retained',()=>{
+  const d=rig(), feed=activeFile(d)
+  feed(false,2600)
+  feed(true,200)
+  feed(false,1800)
+  assert.equal(d.rec.stops,0)
+  feed(true,600)
+  feed(false,1400)
+  assert.equal(d.state.auto,'Auto • pausing')
+  feed(true,200)
+  feed(false,1400)
+  assert.equal(d.state.phase,'recording')
+  feed(false,200)
+  assert.equal(d.rec.stops,1)
+  assert.equal(d.state.phase,'saving')
+  d.rec.emit('STOP')
+  d.advance(200)
+  assert.equal(d.state.phase,'ready')
+  d.app.remove()
+  d.start()
+  assert.equal(d.state.auto,'')
+  d.app.toggleAuto()
+  d.app.main()
+  assert.equal(d.state.phase,'saving')
+  assert.equal(d.rec.stops,2)
+})
+
+test('locked, stale, invalid, stereo, multi-frame and CELT inputs never auto-stop',()=>{
+  for (const input of ['locked','late','unreadable',128,108,105,16]) {
+    const d=rig(), feed=activeFile(d)
+    feed(true,600)
+    if (input==='late') d.advance(2800)
+    else {
+      if (input==='locked') d.readChunk=()=>{throw Error()}
+      if (input==='unreadable') d.readChunk=()=>new ArrayBuffer(1)
+      feed(false,2400,typeof input==='number'?input:104)
+    }
+    assert.equal(d.rec.stops,0)
+    assert.equal(d.state.auto,'Use manual stop')
+    d.app.toggleAuto()
+    assert.equal(d.state.auto,'')
+    d.app.main()
+    assert.equal(d.rec.stops,1)
+  }
+})
+
+test('disabling Auto or cancelling never submits a recording',()=>{
+  const d=rig(), feed=activeFile(d)
+  feed(true,600)
+  d.app.toggleAuto()
+  feed(false,3000)
+  assert.equal(d.state.phase,'recording')
+  d.app.remove()
+  assert.equal(d.state.phase,'idle')
+  assert.equal(d.file,0)
+})

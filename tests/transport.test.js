@@ -309,7 +309,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     page.build()
     const face = widgets.find(w=>w.type===5)
     const [left,right] = widgets.filter(w=>w.type===4)
-    function checkForeground(portrait) {
+    function checkForeground(portrait,layer=widgets) {
+      const rings=layer.filter(w=>w.type===3)
+      assert.equal(rings.length,2)
+      for(const ring of rings) assert.ok(widgets.indexOf(ring)>widgets.indexOf(portrait))
       assert.equal(portrait.w,224)
       assert.equal(portrait.h,224)
       assert.ok(widgets.indexOf(left)<widgets.indexOf(portrait))
@@ -327,7 +330,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(face.anim_size,30)
     assert.equal(face.anim_status,1)
     assert.equal(face.anim_prefix,'frame')
-    const lights = () => widgets.filter(w=>w.type===4).map(w=>w.src)
+    const lights = () => [left,right].map(w=>w.src)
     const drag=(image,start,end,x=220)=>{
       image.touch[7]({x:220,y:start})
       image.touch[8]({x,y:end})
@@ -365,6 +368,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(sends,0)
     tap('Test mic')
     assert.ok(lights()[0].includes('listen'))
+    assert.ok(shown().includes('Mic test'))
+    tap('Auto')
+    assert.ok(shown().includes('Checking mic'))
+    assert.ok(shown().includes('Stop'))
+    tap('Manual')
     assert.ok(shown().includes('Mic test'))
     timer()
     tap('Stop')
@@ -522,6 +530,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     // The first transfer reports the old dimensions despite 224 metadata.
     const fallback=widgets.find(w=>w.src==='data://cached-muse-224-0.png')
     assert.ok(fallback)
+    assert.ok(widgets.indexOf(widgets.find(w=>w.type===3))>widgets.indexOf(fallback))
     assert.equal(fallback.w,176)
     assert.equal(fallback.h,176)
     assert.equal(fallback.x,145)
@@ -569,7 +578,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     const restored=widgets.slice(previous)
     assert.ok(restored.length>5,'Page reinitialised')
     assert.ok(restored.some(w=>w.src==='data://cached-muse-224-1.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
-    checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'))
+    checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'),restored)
     assert.equal(restored.find(w=>w.text==='Record').normal_color,0xff99aa)
   } finally {
     page?.onDestroy?.()
