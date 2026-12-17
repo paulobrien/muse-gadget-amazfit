@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {AUDIO_BYTES,audioRequest,phoneRequest,phoneResponse,watchResponse} from '../lib/audio-wire.js'
+import {packLengths,restoreLengths,AUDIO_BYTES,audioRequest,phoneRequest,phoneResponse,watchResponse} from '../lib/audio-wire.js'
 
 const id=0xff012345
 
@@ -51,4 +51,21 @@ test('reject stale, misordered and truncated audio frames and pass through servi
   assert.throws(()=>phoneRequest(data))
   assert.throws(()=>phoneRequest(audioRequest(id,{...get,at:1})))
   assert.equal(watchResponse(id,get,phoneResponse(msg,{error:'Watch too slow'})).error,'Watch too slow')
+})
+
+test('length packing is reversible, skips unfamiliar records and rejects partial input',()=>{
+  const raw=Buffer.concat([1,2,48,255].map(n=>{
+    const frame=Buffer.alloc(n+8,127)
+    frame.writeUInt32BE(n)
+    return frame
+  }))
+  const small=packLengths(raw)
+  assert.equal(small.length,raw.length-10)
+  assert.deepEqual(Buffer.from(restoreLengths(small)),raw)
+  assert.equal(packLengths(raw.subarray(0,-1)),null)
+  assert.equal(packLengths(new Uint8Array(32769)),null)
+  assert.equal(packLengths(Uint8Array.of(0,0,1,0,0,0,0,0,0)),null)
+  assert.throws(()=>restoreLengths(small.subarray(0,-1)))
+  small[2]=0
+  assert.throws(()=>restoreLengths(small))
 })

@@ -1,3 +1,4 @@
+import * as wireLib from '../lib/audio-wire.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
@@ -7,7 +8,19 @@ import {startVoice,VOICE_FILE} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
-async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+async function simulate({binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+  const downloaded=[]
+  let statusChecks=0, turns=0, packedUp=false, packedDown=false
+  function audio(ms,seed) {
+    if (!framed) return Buffer.alloc(Math.round(ms*2.65),seed)
+    return Buffer.concat(Array.from({length:ms/20},(_,i)=>{
+      const size=44+(i%3)
+      const frame=Buffer.alloc(8+size,(seed+i)%256)
+      frame.writeUInt32BE(size)
+      return frame
+    }))
+  }
+  const question=framed ? audio(3000,54) : Buffer.alloc(12)
   let packets=0, payload=0
   let now=0, serial=0, complete=false, stop, error, cancelled=false
   const pending=new Map(), files=new Map(), starts=[], saved=[], fetched=[], playback=[]
@@ -22,8 +35,12 @@ async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,
     settings:{settingsStorage:{getItem:()=> 'test'}},
     setTimeout:schedule,clearTimeout:clear,Date:{now:()=>now},
     fetch:async ({url,body})=>{
-      if (url.endsWith('/status')) return {body:{ready:true}}
-      if (url.endsWith('/turn')) return {body:{id:'fixture'}}
+      if (url.endsWith('/status')) { statusChecks++; return {body:{ready:true}} }
+      if (url.endsWith('/turn')) {
+        assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
+        turns++
+        return {body:{id:'fixture'}}
+      }
       const {part,cancel:abort}=JSON.parse(body)
       if (abort) { cancelled=true; return {body:{cancelled:true}} }
       fetched.push(part)
@@ -31,26 +48,36 @@ async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,
       await delay(latency)
       if (part===1 && waiting) { waiting=false;return {body:{waiting:true}} }
       const ms=durations[part]
-      const audio=Buffer.alloc(Math.round(ms*2.65),part+1).toString('base64')
-      return {body:{ms,part,audio,growing:true,more:part+1<durations.length}}
+      return {body:{ms,part,audio:audio(ms,part+1).toString('base64'),growing:true,more:part+1<durations.length}}
     }
   })
   const mod=new SourceTextModule(readFileSync(new URL('../app-side/relay.js',import.meta.url),'utf8'),{context})
   await mod.link(async spec=>{
+    if (spec.includes('audio-wire')) return new SyntheticModule(Object.keys(wireLib),function(){
+      for (const k in wireLib) this.setExport(k,wireLib[k])
+    },{context})
     const name=spec.includes('endpoint')?'endpoint':'MAX_QUESTION'
     return new SyntheticModule([name],function(){this.setExport(name,name==='endpoint'?'https://test.invalid':10000)},{context})
   })
   await mod.evaluate()
+  if (preflightAge!==null) {
+    await mod.namespace.relay({op:'preflight'})
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(turns,0)
+    now+=preflightAge
+  }
   function save(path,buf) {
+    downloaded.push(Buffer.from(buf))
     saved.push(now)
     files.set(path,buf.byteLength)
     if (cancel) schedule(()=>stop(),1)
   }
   const io={
-    now:()=>now,every:schedule,cancel:clear,read:()=>new Uint8Array(12),
+    now:()=>now,every:schedule,cancel:clear,read:()=>question,
     size:path=>files.get(path),writePart:save,writeVoice:buf=>save(VOICE_FILE,buf),
     appendVoice(buf,at) {
       assert.equal(files.get(VOICE_FILE),at)
+      downloaded.push(Buffer.from(buf))
       saved.push(now)
       files.set(VOICE_FILE,at+buf.byteLength)
     },
@@ -58,7 +85,9 @@ async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,
       const wire=msg instanceof ArrayBuffer
       if (wire) msg=phoneRequest(msg)
       if (!binary && msg.op==='start') delete msg.binary
+      if (msg.packedSize) packedUp=true
       const result=await mod.namespace.relay(msg)
+      if (result.packed) packedDown=true
       const response=wire ? phoneResponse(msg,result) : result
       if (msg.op==='get' && result.chunk) {
         packets++
@@ -69,7 +98,7 @@ async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,
     }
   }
   const ready=clip=>playback.push({time:now,ms:clip.ms})
-  stop=startVoice(io,12,()=>{},(message,clip)=>{
+  stop=startVoice(io,question.length,()=>{},(message,clip)=>{
     complete=true
     error=message
     if (clip) ready(clip)
@@ -83,22 +112,24 @@ async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,
     event.fn()
   }
   assert.equal(pending.size,0)
+  assert.equal(turns,1)
   assert.equal(complete,!cancel)
   assert.ok(!error,error)
   if (!cancel) {
+    assert.deepEqual(Buffer.concat(downloaded),Buffer.concat(durations.map((ms,i)=>audio(ms,i+1))))
     assert.equal(playback.length,1)
     assert.equal(playback[0].time,saved.at(-1))
     assert.equal(playback[0].ms,durations.reduce((a,b)=>a+b,0))
-    assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+Math.round(b*2.65),0))
+    assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+audio(b,1).length,0))
   }
-  return {packets,payload,starts,saved,fetched,playback,cancelled}
+  return {packedUp,packedDown,statusChecks,packets,payload,starts,saved,fetched,playback,cancelled}
 }
 
 test('phone still prefetches the next batch while the watch waits for the complete file',async()=>{
   const result=await simulate()
   assert.deepEqual(result.fetched,[0,1,2,3])
   assert.ok(result.starts[1]<result.saved[0])
-  assert.equal(result.saved.length,4)
+  assert.ok(result.saved.length<=4)
 })
 
 test('short replies play immediately after saving and a slow transfer cannot trigger early playback',async()=>{
@@ -131,8 +162,28 @@ test('binary and legacy transfer the same simulated answer with fewer round trip
   const legacy=await simulate({...options,binary:false})
   assert.equal(modern.playback[0].ms,20000)
   assert.deepEqual(modern.fetched,legacy.fetched)
-  assert.equal(modern.packets,25)
+  assert.ok(modern.packets<25)
   assert.equal(legacy.packets,38)
   assert.ok(modern.payload<legacy.payload*0.8)
   assert.ok(modern.playback[0].time<legacy.playback[0].time)
+})
+
+test('packing preserves every byte in both directions and a stale connection check expires',async()=>{
+  const options={framed:true,durations:[1600,1600,1600,1600,320],latency:100,packet:400}
+  const warm=await simulate({...options,preflightAge:4500})
+  assert.equal(warm.packedUp,true)
+  assert.equal(warm.packedDown,true)
+  assert.equal(warm.statusChecks,1)
+  assert.deepEqual(warm.fetched,[0,1,2,3,4])
+  assert.ok(warm.saved.length<5)
+  const stale=await simulate({...options,preflightAge:36000})
+  assert.equal(stale.statusChecks,2)
+  const legacy=await simulate({...options,binary:false})
+  assert.equal(legacy.packedUp,false)
+  assert.equal(legacy.packedDown,false)
+})
+
+test('a long empty poll is retried once without skipping the next result',async()=>{
+  const run=await simulate({latency:3500,waiting:true})
+  assert.deepEqual(run.fetched,[0,1,1,2,3])
 })

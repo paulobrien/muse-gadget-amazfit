@@ -1,3 +1,4 @@
+import * as wireLib from '../lib/audio-wire.js'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createContext,SourceTextModule,SyntheticModule} from 'node:vm'
@@ -27,6 +28,9 @@ async function exercise({convert,queueError=false,status=200,timeout=false}={}) 
   })
   const mod=new SourceTextModule(source,{context})
   await mod.link(async spec=>{
+    if (spec.includes('audio-wire')) return new SyntheticModule(Object.keys(wireLib),function(){
+      for (const k in wireLib) this.setExport(k,wireLib[k])
+    },{context})
     const key=spec.includes('endpoint')?'endpoint':'MAX_QUESTION'
     return new SyntheticModule([key],function(){this.setExport(key,key==='endpoint'?'https://example.invalid':1000)},{context})
   })

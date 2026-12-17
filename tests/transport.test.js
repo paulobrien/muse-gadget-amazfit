@@ -60,6 +60,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   let level=50, writes=0, denyVolume=false
   let recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
   const sample = Buffer.from(audio).reverse()
+  const framed=Buffer.concat(Array.from({length:80},(_,i)=>{
+    const frame=Buffer.alloc(53,i)
+    frame.writeUInt32BE(45)
+    return frame
+  }))
+  let checks=0
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
   let ms = 0
   const watchClock = class extends Date { static now() { return ms+90000 } }
@@ -102,7 +108,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         assert.equal(JSON.parse(body).revision,'')
         return {body:{revision,edge:224,palette:'ff99aa94ecff'}}
       }
-      if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
+      if (url.endsWith('/status')) {
+        checks++
+        return {body:approved?{ready:true}:{code:'1234ab789def'}}
+      }
       if (url.endsWith('/turn')) {
         ms += 700
         assert.equal(JSON.parse(body).stream,true)
@@ -118,7 +127,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       if (turns===4 || turns===5) {
         const part=JSON.parse(body).part
         if (turns===5 && part===6) await new Promise(resolve=>{release=resolve})
-        return {body:{part,growing:true,more:part<(turns===5?6:1),audio:sample.toString('base64'),ms:1600}}
+        return {body:{part,growing:true,more:part<(turns===5?6:1),audio:(turns===5?framed:sample).toString('base64'),ms:1600}}
       }
       if (turns===3) {
         const part=JSON.parse(body).part
@@ -461,22 +470,31 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Play reply')
     assert.equal(plays,prior+2)
     tap('Done')
+    const beforeWarmup=checks
+    recording=Uint8Array.from(framed)
     tap('Record')
     timer()
+    timer()
+    timer()
+    for(let i=0;i<40 && checks===beforeWarmup;i++) await new Promise(resolve=>setTimeout(resolve,5))
+    assert.equal(checks,beforeWarmup+1)
+    assert.equal(turns,4)
     tap('Stop & send')
     timer()
     // Hold the last binary batch. There are already 9.6 seconds of playable
     // data on disk, beyond the old early-start threshold.
     await waitFor('9.6s of audio')
     assert.equal(plays,prior+2)
-    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(6).fill(sample)))
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(6).fill(framed)))
     release()
     await waitFor('Muse reply')
     assert.equal(turns,5)
+    assert.equal(checks,beforeWarmup+1)
+    assert.deepEqual(uploaded,framed)
     assert.equal(played,'data://muse-reply.opus')
     assert.equal(plays,prior+3)
     assert.ok(!files.has('muse-voice-0.opus'))
-    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(7).fill(sample)))
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(7).fill(framed)))
     assert.equal(opened,closed)
     tap('Play reply')
     assert.equal(played,'data://muse-reply.opus')

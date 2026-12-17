@@ -1,9 +1,10 @@
 import { MAX_QUESTION } from '../lib/packet.js'
+import { encode, decode, packLengths, restoreLengths } from '../lib/audio-wire.js'
 import { endpoint } from './endpoint.js'
 
 const KEY = 'voice-v1'
 let flight
-let expiry
+let expiry, preflight
 
 function renew() {
   if (expiry) clearTimeout(expiry)
@@ -22,6 +23,70 @@ async function post(path, key, payload) {
   return typeof response.body === 'string' ? JSON.parse(response.body) : response.body
 }
 
+// Keep one HTTPS request in flight. A small queue absorbs bursts while
+// Bluetooth is busy. Never fetch a part twice or wait for a fuller batch.
+function fill(f,key) {
+  if (f!==flight || f.pending || f.done || f.queue.length>=(f.binary && f.joined ? 3 : 1)) return
+  const part=f.remote
+  const start=Date.now()
+  const read=()=>post('/result',key,{id:f.job,part})
+  f.pending=read().then(result=>{
+    // One extra long poll fits within the watch RPC timeout. A fast empty
+    // response still goes through the watch's normal retry backoff.
+    const ms=Date.now()-start
+    if (f===flight && result.waiting && ms>=2500 && ms<=4200) return read()
+    return result
+  }).catch(()=>({error:'Phone offline'})).then(result=>{
+    f.pending=null
+    if (f!==flight) return
+    if (result.waiting) {
+      if (!f.queue.length) f.queue.push({waiting:true})
+      return
+    }
+    let error=result.error
+    if (!error && (typeof result.audio!=='string' || !result.audio || result.audio.length>131072 ||
+        result.audio.length%4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(result.audio) ||
+        !(result.ms>0 && result.ms<=16000))) error='No reply'
+    if ((result.part!=null || part || result.more) && result.part!==part && !error) error='Reply order'
+    if (!part) f.joined=result.growing===true
+    if (!error && ((f.joined && !f.growing) || f.joined!==(result.growing===true))) error='Reply order'
+    if (error) {
+      f.done=true
+      f.queue.push({error})
+      return
+    }
+    f.remote++
+    f.queue.push(result)
+    f.done=!result.more || !f.stream
+    if (part>0 && f.queue.reduce((sum,x)=>sum+x.audio.length,0)<16384) fill(f,key)
+  })
+}
+
+function take(f) {
+  const first=f.queue.shift()
+  if (!first || first.error || first.waiting || !f.binary || !f.joined) return first
+  // Only consecutive packets from the same encoder can share a transmission.
+  // Decode each Base64 string separately to remove its padding.
+  const list=[first]
+  let length=first.audio.length,ms=first.ms
+  while (f.queue.length) {
+    const next=f.queue[0]
+    if (!next.audio || length+next.audio.length>32768 || ms+next.ms>16000) break
+    list.push(f.queue.shift())
+    length+=next.audio.length
+    ms+=next.ms
+  }
+  if (length>32768 || (list.length===1 && !f.compact)) return first
+  const data=new Uint8Array(length/4*3)
+  let used=0
+  for (const batch of list) used=decode(batch.audio,data,used)
+  const last=list[list.length-1]
+  const raw=data.subarray(0,used)
+  const compact=f.compact && packLengths(raw)
+  if (list.length===1 && !compact) return first
+  return {audio:encode(compact || raw),packed:!!compact,ms,more:last.more,relayMs:last.relayMs}
+}
+
 export async function relay(msg) {
   const storage = settings.settingsStorage
   let key = storage.getItem(KEY)
@@ -37,6 +102,18 @@ export async function relay(msg) {
     }
     return {stage:avatar.stage,percent:avatar.percent,revision:avatar.revision,palette:avatar.palette}
   }
+  // A status check during recording carries no audio. Reuse it once for
+  // the same linked phone. Never create a link or start a turn here.
+  if (msg.op==='preflight') {
+    if (key && !flight) {
+      const probe={key,at:Date.now()}
+      preflight=probe
+      post('/status',key).then(result=>{
+        if (preflight===probe) probe.ready=result.ready===true
+      }).catch(()=>{})
+    }
+    return {}
+  }
   if (msg.op === 'start') {
     clear()
     if (!key) {
@@ -45,13 +122,18 @@ export async function relay(msg) {
       storage.setItem(KEY, link.key)
       key = link.key
     }
-    const check = await post('/status',key)
+    const probe=preflight
+    preflight=null
+    const age=probe ? Date.now()-probe.at : -1
+    const warm=msg.size && probe && probe.key===key && probe.ready && age>=0 && age<35000
+    const check=warm ? {ready:true} : await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id,binary:msg.binary===1, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
+    flight = {id:msg.id,binary:msg.binary===1, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
+      queue:[], remote:0, compact:msg.compact===1, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
       growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
-    return flight.binary ? {ready:true,binary:1} : {ready:true}
+    return flight.binary ? {ready:true,binary:1,...(flight.compact ? {compact:1} : {})} : {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
@@ -63,6 +145,16 @@ export async function relay(msg) {
   if (f.binary!==(msg.binary===1)) return {error:'Link lost'}
   if (f.continuous) renew()
   if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= (f.binary ? msg.limit : 2800)) {
+    if (f.binary && !msg.at && msg.packedSize) {
+      if (!f.compact || f.size>32768 || !(msg.packedSize>0 && msg.packedSize<f.size)) {
+        clear()
+        return {error:'Clip size'}
+      }
+      f.original=f.size
+      f.size=msg.packedSize
+      f.encoded=4*Math.ceil(f.size/3)
+    }
+    if (f.binary && (msg.packedSize || 0)!==(f.original ? f.size : 0)) return {error:'Clip size'}
     if (f.binary && msg.rawLength!==Math.min(msg.limit*3/4,f.size-msg.at*3/4)) {
       clear()
       return {error:'Clip size'}
@@ -70,6 +162,18 @@ export async function relay(msg) {
     f.audio += msg.chunk
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
+    if (f.original) {
+      try {
+        const data=new Uint8Array(f.size)
+        if (decode(f.audio,data,0)!==f.size) throw Error()
+        const original=restoreLengths(data)
+        if (original.length!==f.original) throw Error()
+        f.audio=encode(original)
+      } catch (_) {
+        clear()
+        return {error:'Clip format'}
+      }
+    }
     const start = Date.now()
     const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous,growing:f.growing})
     f.audio = ''
@@ -81,35 +185,30 @@ export async function relay(msg) {
     let waitMs = 0
     if (!f.audio) {
       const start = Date.now()
-      // Only count the time the watch actually waits, excluding overlapped work.
-      const result = await (f.next || post('/result',key,{id:f.job,part:f.part}))
-      f.next=null
-      waitMs = Date.now()-start
+      if (!f.queue.length) {
+        fill(f,key)
+        await f.pending
+      }
+      waitMs=Date.now()-start
       if (f!==flight) return {error:'Cancelled'}
-      if (result.waiting) return {waiting:true}
-      if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
-      if ((result.part!=null || f.part>0 || result.more) && result.part!==f.part) return {error:'Reply order'}
-      if (!f.part) f.joined=result.growing===true
-      if ((f.joined && !f.growing) || f.joined!==(result.growing===true)) return {error:'Reply order'}
+      const result=take(f)
+      if (!result) return {error:'Reply order'}
+      if (result.error || result.waiting) return result
       f.more=result.more===true
       f.audio = result.audio
       if (f.binary) {
         const padding=f.audio.endsWith('==') ? 2 : f.audio.endsWith('=') ? 1 : 0
         f.rawSize=f.audio.length/4*3-padding
       }
+      f.packed=result.packed===true
       f.ms = result.ms
       f.relayMs = result.relayMs
-      // Keep one clip ahead while the current one crosses Bluetooth. The
-      // relay consumes each numbered part once, so reuse this exact promise.
-      if (f.more && f.stream) {
-        f.next=post('/result',key,{id:f.job,part:f.part+1})
-          .catch(()=>({error:'Phone offline'}))
-      }
+      if (f.more) fill(f,key)
     }
     const chunk = f.audio.slice(f.offset,f.offset+(f.binary ? msg.limit : 2600))
     f.offset += chunk.length
     const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more,...(f.joined ? {growing:true} : {})}
-    if (f.binary) response.rawSize=f.rawSize
+    if (f.binary) { response.rawSize=f.rawSize; response.packed=f.packed }
     if (f.offset === f.audio.length && f === flight) {
       if (!f.more) clear()
       else { f.audio=''; f.offset=0; f.part++ }

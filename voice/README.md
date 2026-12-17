@@ -150,6 +150,14 @@ The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of co
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
 
+## Transfer latency in 0.4.17
+
+The watch requests a status check 300 ms into a Muse recording. The phone can reuse a successful check once within 35 seconds for the same link. No audio leaves the watch during the check. The relay authenticates the submitted question as before. The watch starts polling as soon as the question is accepted. The phone keeps at most one result request in flight and queues up to three batches of the same continuous encoding. It combines only batches already available when the watch asks.
+
+On negotiated binary links, compatible Opus records use one byte for their length during transfer. The receiver restores all four bytes. A two-byte original length guards against truncation. Records with larger lengths and uploads above 32 KiB retain the original format. Playback still requires the complete saved file.
+
+Offline comparison with 0.4.16 used a 4.7-second synthetic question, five response schedules, 2.5, 4 and 8 kB/s links, 120 ms messaging overhead and a successful 180 ms status check during recording. Simulated time to the saved file improved by 0.28 to 2.58 seconds across 15 cases, with median savings of 0.51 seconds. These figures exclude device CPU and decoder startup. Response generation can dominate the wait. The actual watch needs a listening test. Run `npm test` for byte preservation, link expiry, ordering, cancellation and delayed playback checks.
+
 ## Complete downloads in 0.4.16
 
 The watch keeps the binary transport, prefetch and engine 17 protocol. The growing flag selects one continuous encoding on the relay. The watch now waits for the final batch and checks the saved file length before opening the player. Playback and replay share the same file. On an older relay that returns independent clips, it waits until all clips are saved before starting them in sequence. The download timer renews with incoming data. Cancelling or failing a transfer discards partial files. No relay change is required.

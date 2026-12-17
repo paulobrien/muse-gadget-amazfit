@@ -70,6 +70,7 @@ Page(BasePage({
       opus: codec.OPUS,
       size, erase, eraseReply, awake,
       request: (data, options) => this.request(data, options),
+      preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
       readChunk(position,length) {
         const fd=openSync({path:FILE,flag:O_RDONLY})
