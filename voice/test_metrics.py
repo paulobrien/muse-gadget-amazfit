@@ -12,6 +12,15 @@ class MetricsTest(unittest.TestCase):
         self.assertRegex(result, r'10\s+13.6')
         self.assertNotIn('packedPercent', measurements(dict(questionBytes=0, uploadBytes=0)))
 
+    def test_stalled_download(self):
+        row = dict(minute=100, outcome='cancelled', fast=True, publishedParts=3, returnedParts=2,
+                   publishedMs=4800, returnedMs=3200, emptyPolls=1, polls=3, cancelMs=20600,
+                   error='private', audio='private')
+        result = summary(dict(limit=500, turns=[row]), now=6000)
+        self.assertIn('Interrupted streams', result)
+        self.assertRegex(result, r'on\s+4800\s+3200\s+3\s+2\s+3\s+1')
+        self.assertNotIn('private', result)
+
     def test_empty_or_partial(self):
         report = {'limit': 500, 'turns': []}
         self.assertIn('0 replies', summary(report))

@@ -48,6 +48,21 @@ export class TurnHistory {
       if (Number.isInteger(t?.[field]) && valid(t[field],5000000)) relay[field]=t[field]
     }
     const outcome=job.cancelled?'cancelled':job.result?.audio?'reply':'failed'
+    if (job.stream && job.progress) {
+      relay.fast=job.early===true
+      copyMs(relay,job.progress,['headMs'])
+      if (outcome!=='reply') {
+        // The final engine envelope may never arrive. Do not retain audio,
+        // job identifiers, exceptions or arbitrary request fields.
+        copyMs(relay,job.progress,['firstClipMs','lastClipMs','lastPollMs','lastReturnMs',
+          'publishedMs','returnedMs','cancelMs'])
+        for (const key of ['publishedParts','polls','emptyPolls']) {
+          const n=job.progress[key]
+          if (Number.isInteger(n) && valid(n,5000000)) relay[key]=n
+        }
+        if (Number.isInteger(job.next) && valid(job.next,5000000)) relay.returnedParts=job.next
+      }
+    }
     const [row]=this.sql.exec('INSERT INTO turn_metrics(minute,outcome,relay) VALUES (?,?,?) RETURNING seq',
       Math.floor(now/60000),outcome,JSON.stringify(relay)).toArray()
     this.prune(now)

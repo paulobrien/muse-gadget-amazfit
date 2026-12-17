@@ -376,6 +376,46 @@ test('recording telemetry ignores invalid or incomplete fields',async t=>{
   }
 })
 
+test('cancellation preserves only numeric progress across a 3.2 s stall and queued batches',async t=>{
+  for(const queued of [false,true]) {
+    const {room,post,timers}=await withSql(t)
+    let sendPart,abort
+    room.invoke=(_,opts,emit)=>new Promise((resolve,reject)=>{
+      sendPart=part=>emit({part,ms:1600,audio:'private-clip',growing:true,
+        ...(part===2 ? {seal:{bytes:100,crc:99}} : {})})
+      abort=()=>reject(Error('private-reason'))
+    })
+    const job=await post('turn',{audio:'private-question',stream:true,continuous:true,growing:true,early:queued})
+    const pending=room.job.pending
+    for(let part=0;part<2;part++){
+      sendPart(part)
+      assert.equal((await post('result',{...job,part})).ms,1600)
+    }
+    const longPoll=post('result',{...job,part:2})
+    for(let i=0;i<100 && !timers.has(3500);i++) await new Promise(resolve=>setTimeout(resolve,1))
+    timers.get(3500)()
+    assert.deepEqual(await longPoll,{waiting:true})
+    if(queued)sendPart(2)
+    assert.deepEqual(await post('result',{...job,cancel:true}),{cancelled:true})
+    abort()
+    await pending
+    const [row]=room.metrics().list().turns
+    assert.equal(row.outcome,'cancelled')
+    assert.equal(row.fast,queued)
+    assert.equal(row.publishedMs,queued ? 4800 : 3200)
+    assert.equal(row.headMs,queued ? 4800 : undefined)
+    assert.equal(row.returnedMs,3200)
+    assert.equal(row.publishedParts,queued ? 3 : 2)
+    assert.equal(row.returnedParts,2)
+    assert.equal(row.polls,3)
+    assert.equal(row.emptyPolls,1)
+    assert.ok(row.lastClipMs>=row.firstClipMs && row.lastPollMs>=row.lastReturnMs)
+    assert.ok(row.cancelMs>=row.lastClipMs)
+    assert.ok(!JSON.stringify(row).includes('private'))
+    assert.ok(!JSON.stringify(row).includes(job.id))
+  }
+})
+
 async function withSql(t) {
   const {DatabaseSync}=await import('node:sqlite')
   const db=new DatabaseSync(':memory:')

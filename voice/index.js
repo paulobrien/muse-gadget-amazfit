@@ -97,6 +97,7 @@ export class Room extends DurableObject {
     if (path === '/admin/metrics') {
       const history=this.metrics()
       const report=history.list()
+      report.progressVersion=1
       await history.schedule()
       return send(report)
     }
@@ -236,6 +237,7 @@ export class Room extends DurableObject {
       if (body.cancel===true && job.stream) {
         this.job=null
         job.cancelled=true
+        job.progress.cancelMs=Date.now()-job.startedAt
         job.clips.length=0
         clearTimeout(job.expiry)
         if (job.abort) job.abort()
@@ -244,6 +246,8 @@ export class Room extends DurableObject {
       }
       const requested=job.next
       if (job.stream && body.part!==requested) return send({error:'Reply expired'})
+      job.progress.polls++
+      job.progress.lastPollMs=Date.now()-job.startedAt
       if (!job.result && !job.clips.length) {
         // Keep this request open briefly so a ready reply can leave immediately.
         // The watch RPC allows 12.5 seconds including the phone connection.
@@ -253,11 +257,16 @@ export class Room extends DurableObject {
         } finally { clearTimeout(timer) }
         if (job !== this.job || job.expires <= Date.now()) return send({error:'Reply expired'})
         if (requested!==job.next) return send({error:'Reply expired'})
-        if (!job.result && !job.clips.length) return send({waiting:true})
+        if (!job.result && !job.clips.length) {
+          job.progress.emptyPolls++
+          return send({waiting:true})
+        }
       }
       if (job.clips.length && !job.result?.error) {
         job.next++
         const part=job.clips.shift()
+        job.progress.returnedMs+=part.ms
+        job.progress.lastReturnMs=Date.now()-job.startedAt
         if (job.continuous) {
           job.queued-=part.audio.length
           if (job.result) this.expire(job)
@@ -281,6 +290,7 @@ export class Room extends DurableObject {
       adaptive:body.adaptive===true,
       early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
+      progress:{publishedMs:0,returnedMs:0,publishedParts:0,polls:0,emptyPolls:0},
       clips:[], queued:0, next:0}
     if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
     job.pending = this.run(job,current,body.audio)
@@ -424,11 +434,17 @@ export class Room extends DurableObject {
       }
       const onClip=part=>{
         check(part)
-        if (!count) firstClipMs=Date.now()-job.startedAt
         if (job!==this.job || job.expires<=Date.now()) throw Error('Cancelled')
         job.queued+=part.audio.length
         if (job.queued>512*1024) throw Error('Backlog full')
         job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true,...(part.seal ? {seal:part.seal} : {}),...(growing ? {growing:true} : {})})
+        // Keep scalar progress even if abort discards the engine's final metrics.
+        const p=job.progress
+        p.lastClipMs=Date.now()-job.startedAt
+        if (count===1) firstClipMs=p.firstClipMs=p.lastClipMs
+        p.publishedMs=ms
+        p.publishedParts=count
+        if (part.seal) p.headMs=ms
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }

@@ -161,6 +161,12 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
+## Interrupted reply diagnostics
+
+The private metrics report includes counters when a stream is cancelled or fails before the engine finishes. Audio and Returned count milliseconds of audio received by the Worker and handed to phone HTTP responses. Parts and Sent count those batches. First, Last, LastOut, LastPoll and Cancel are elapsed milliseconds since the turn began. Empty counts completed polls that found no data. Head is the duration of a closed first playback file if Fast mode found a split. Fast records the mode requested for each stream.
+
+Matching counts with repeated empty polls indicate the queue ran dry. More published than returned suggests a backlog at cancellation. The phone prefetches, so HTTP responses cannot prove Bluetooth delivery or playback. Earlier cancellations cannot be reconstructed. The timing-only history still expires after 30 days or 500 turns.
+
 ## Watch 0.4.28 upload measurements
 
 The phone includes three optional numbers in the existing authenticated timing receipt. recordKbps measures Opus payload bits per millisecond across the original recording. questionBytes counts the trimmed question with Zepp headers. uploadBytes counts the question payload sent over Bluetooth after packing. The metrics script reports these separately from link speed and the reply target. Missing fields on earlier builds remain blank. The existing 500-turn and 30-day limits apply. See [upload format and measurements](../docs/streaming.md).

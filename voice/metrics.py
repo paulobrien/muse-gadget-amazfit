@@ -101,6 +101,19 @@ def summary(report, days=30, recent=5, now=None):
                      for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay', 'excess')]
             lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts)
                          + f" {turn.get('replyKbps','-'):>11} {row.get('recordKbps','-'):>9}")
+    partial = [t for t in turns[:recent] if 'publishedParts' in t]
+    if partial:
+        lines += ['', 'Interrupted streams in ms. Returned means sent by the Worker, without a watch acknowledgement.',
+                  'UTC minute         Fast   Audio  Returned  Parts  Sent  Polls  Empty   First    Last  LastOut  LastPoll    Head  Cancel']
+        columns = [('publishedMs', 7), ('returnedMs', 9), ('publishedParts', 6),
+                   ('returnedParts', 5), ('polls', 6), ('emptyPolls', 6), ('firstClipMs', 7),
+                   ('lastClipMs', 7), ('lastReturnMs', 8), ('lastPollMs', 9), ('headMs', 7), ('cancelMs', 7)]
+        for turn in partial:
+            dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
+            row = measurements(turn)
+            fields = [f"{round(row[k]):{w}}" if k in row else '-'.rjust(w) for k, w in columns]
+            fast = 'on' if turn.get('fast') else 'off'
+            lines.append(f"{dt:%Y-%m-%d %H:%M}   {fast:>4} " + ' '.join(fields))
     details = [t for t in turns[:recent] if 'maxGapMs' in t]
     if details:
         lines += ['', 'Delivery timings in ms. After is audio delivered before the largest uncovered gap.',
