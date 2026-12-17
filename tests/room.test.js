@@ -43,9 +43,10 @@ test('a ready answer wakes the phone and can only be consumed once', async () =>
   assert.ok(timers.has(3500))
   complete({audio:'output',ms:100,timings:{engineMs:500}})
   const results = await Promise.all(calls)
-  assert.deepEqual(results.find(r=>r.audio),{audio:'output',ms:100})
+  assert.deepEqual(results.find(r=>r.audio),{audio:'output',ms:100,relayMs:room.last.relayMs})
   assert.deepEqual(results.find(r=>r.error),{error:'Reply expired'})
   assert.equal(timers.has(3500),false)
+  assert.ok(Number.isFinite(room.last.relayMs))
   assert.equal(room.last.timings.engineMs,500)
   assert.equal(room.job,null)
 })
@@ -58,7 +59,7 @@ test('the poll timeout leaves a slow answer available to the next request', asyn
   assert.deepEqual(await poll,{waiting:true})
   complete({audio:'output',ms:200})
   await room.job.pending
-  assert.deepEqual(await get(),{audio:'output',ms:200})
+  assert.deepEqual(await get(),{audio:'output',ms:200,relayMs:room.last.relayMs})
   assert.deepEqual(await get(),{error:'Reply expired'})
 })
 
@@ -124,4 +125,18 @@ test('private avatar probe reports only readiness and size without a voice turn'
   room.engine=async ()=>({png:'iVBORw0KGgo='})
   assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'ready',bytes:8})
   assert.equal(room.lock,false)
+})
+
+test('long inputs have a separate limit from replies', async () => {
+  const {room,post} = await setup(true)
+  const audio='a'.repeat(288*1024/3*4)
+  assert.deepEqual(await post('turn',{audio:audio+'aaaa'}),{error:'Clip size'})
+  room.invoke=async (_,args)=>{
+    assert.equal(args.audio.length,audio.length)
+    return {audio:'b'.repeat(131076),ms:1000}
+  }
+  const job=await post('turn',{audio})
+  assert.ok(job.id)
+  await room.job.pending
+  assert.deepEqual(await post('result',job),{error:'No reply'})
 })

@@ -1,3 +1,4 @@
+import { MAX_QUESTION } from '../lib/packet.js'
 import { endpoint } from './endpoint.js'
 
 const KEY = 'voice-v1'
@@ -36,9 +37,9 @@ export async function relay(msg) {
     }
     const check = await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
-    if (msg.size > 98304 || msg.size < 1) return {error:'Clip size'}
+    if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
     flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0}
-    expiry = setTimeout(clear,130000)
+    expiry = setTimeout(clear,260000)
     return {ready:true}
   }
   const f = flight
@@ -64,11 +65,12 @@ export async function relay(msg) {
       if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
       f.audio = result.audio
       f.ms = result.ms
+      f.relayMs = result.relayMs
     }
     const chunk = f.audio.slice(f.offset,f.offset+2600)
     f.offset += chunk.length
     if (f.offset === f.audio.length && f === flight) clear()
-    return {chunk,total:f.audio.length,ms:f.ms,at:msg.at,waitMs}
+    return {chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs}
   }
   return {error:'Link lost'}
 }

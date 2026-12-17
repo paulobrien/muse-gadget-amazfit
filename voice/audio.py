@@ -11,8 +11,13 @@ lib.opus_encoder_ctl.argtypes = [ptr, num]
 lib.opus_encoder_destroy.argtypes = lib.opus_decoder_destroy.argtypes = [ptr]
 
 
+MAX_UPLOAD = 288 * 1024
+# Allow for the recorder finishing a packet after the watch's 30 s cutoff.
+MAX_INPUT_PCM = 31 * 48000
+
+
 def decode(data):
-    if not 8 < len(data) <= 98304:
+    if not 8 < len(data) <= MAX_UPLOAD:
         raise ValueError()
     handle = lib.opus_decoder_create(24000, 1, None)
     if not handle:
@@ -29,7 +34,7 @@ def decode(data):
             if not 1 <= n <= 1500 or i + n > len(data):
                 raise ValueError()
             count = lib.opus_decode(handle, data[i:i+n], n, buf, 2880, 0)
-            if count <= 0 or len(pcm) + count * 2 > 11 * 48000:
+            if count <= 0 or len(pcm) + count * 2 > MAX_INPUT_PCM:
                 raise ValueError()
             pcm.extend(buf.raw[:count*2])
             i += n

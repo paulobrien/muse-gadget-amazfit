@@ -184,8 +184,10 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             return {'status': 'ready'}
         stage = 'voice'
         started = time.monotonic()
+        # Keep the original deadline for short clips. Muse consumes PCM at 1x.
+        deadline = 35 + max(0, len(pcm) / 48000 - 10)
         call = VoiceCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
-                         overall_timeout=35, cleanup_timeout=3, on_event=reply.event)
+                         overall_timeout=deadline, cleanup_timeout=3, on_event=reply.event)
         reply.call = call
         try:
             await call.run(frames(pcm,reply), reply)
@@ -230,7 +232,7 @@ def failure_code(exc):
 
 def turn(payload):
     if payload.get('health') is True:
-        return {'version':6}
+        return {'version':7}
     if 'idle' in payload:
         return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'])
     portrait = payload.get('portrait') is True

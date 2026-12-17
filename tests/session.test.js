@@ -85,11 +85,14 @@ test('no automatic capture, sweep stale files on entry, stop and replay on deman
   assert.equal(d.state.phase, 'idle')
 })
 
-test('10-second cap, delayed stop and settling file size', () => {
+test('30-second cap, delayed stop and settling file size', () => {
   const d = rig()
   d.start()
   d.rec.status = 1
+  let renewed=0
+  d.awake = on => { if(on) renewed++ }
   d.advance(LIMIT - 100)
+  assert.equal(renewed,2)
   assert.equal(d.rec.stops, 0)
   d.advance(100)
   assert.equal(d.rec.stops, 1)
@@ -104,7 +107,7 @@ test('10-second cap, delayed stop and settling file size', () => {
   assert.equal(d.state.phase, 'saving')
   d.advance(100)
   assert.equal(d.state.phase, 'ready')
-  assert.equal(d.state.duration, 10000)
+  assert.equal(d.state.duration, 30000)
   assert.equal(d.state.bytes, 8192)
 })
 

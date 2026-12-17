@@ -57,6 +57,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   settingsStorage.getItem = () => savedKey
   settingsStorage.setItem = (_,key) => { savedKey = key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
+  let recording=audio, opened=0, closed=0
   const sample = Buffer.from(audio).reverse()
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
   let ms = 0
@@ -98,7 +99,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       ms += 2000
       assert.ok(url.endsWith('/result'))
       assert.equal(JSON.parse(body).id,'job')
-      return {body:polls++?{audio:sample.toString('base64'),ms:1800}:{waiting:true}}
+      return {body:polls++?{audio:sample.toString('base64'),ms:1800,relayMs:3500}:{waiting:true}}
     },
     sideService: { appInfo: { app: { appName: 'Muse Mic' } } },
     Logger: log, messaging: { peerSocket }, settings: { settingsStorage },
@@ -146,6 +147,14 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/display': { setPageBrightTime() {}, resetPageBrightTime() {},
       pauseDropWristScreenOff() {}, resetDropWristScreenOff() {} },
     '@zos/fs': {
+      O_RDONLY:0,
+      openSync({path,flag}) { assert.equal(flag,0); opened++; return files.get(path) },
+      readSync({fd,buffer,position,length}) {
+        assert.ok(length>0 && length<=1950)
+        new Uint8Array(buffer).set(new Uint8Array(fd,position,length))
+        return length
+      },
+      closeSync() { closed++ },
       statSync: ({path}) => files.has(path) ? { size: files.get(path).byteLength } : undefined,
       readFileSync: ({path}) => files.get(path),
       writeFileSync: ({path, data}) => files.set(path, data.slice(0)),
@@ -183,7 +192,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
             else { callbacks.emit('complete'); events.emit('played') }
           },
           stop() {
-            if (id === 1) files.set('mic-check.opus', audio.buffer)
+            if (id === 1) files.set('mic-check.opus', recording.buffer)
             callbacks.emit('stop')
           }
         }
@@ -267,12 +276,29 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.deepEqual(uploaded,Buffer.from(audio))
     assert.equal(polls,2)
     assert.ok(shown().includes('Up 18.0   Down 18.0 kB/s'), shown().join(', '))
-    assert.ok(shown().includes('5.7s total'), shown().join(', '))
+    assert.ok(shown().includes('5.7s total   Relay 3.5s'), shown().join(', '))
     assert.equal(played,'data://muse-reply.opus')
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
     tap('Delete')
     assert.equal(files.size,0)
     assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
+    // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
+    recording=Uint8Array.from({length:128001},(_,i)=>(i*31)%251)
+    tap('Record')
+    assert.ok(shown().includes('30 second limit'))
+    ms+=29900
+    timer()
+    assert.ok(shown().includes('Listening'))
+    ms+=100
+    timer()
+    timer()
+    assert.ok(shown().includes('Clip ready  30.0s'),shown().join(', '))
+    tap('Ask Muse')
+    await waitFor('Muse reply')
+    assert.deepEqual(uploaded,Buffer.from(recording))
+    assert.equal(opened,Math.ceil(recording.length/1950))
+    assert.equal(closed,opened)
+    tap('Delete')
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.equal(download.headers['X-Muse-Revision'],revision)

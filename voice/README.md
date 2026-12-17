@@ -76,7 +76,7 @@ The local admin check below includes timings for the last watch request while th
 
 ## Avatar relay in 0.4.0
 
-Deploy the matching Worker and version 6 container together. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
+Deploy the matching Worker and container together. Version 0.4.1 requires engine version 7. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
 
 Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
 
@@ -89,3 +89,9 @@ To test a deployment without placing a voice call, run the following in the proj
 ```
 
 The authenticated check returns only an avatar status and, when ready, the converted PNG size. A pending clip means the matching idle pack is missing. The check does not download the portrait to the PC or change the approved phone. Watch transfer and display still require a physical test.
+
+## Longer questions in 0.4.1
+
+The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of compressed question data before base64 encoding. The decoder accepts up to 31 seconds of PCM to allow the last packet to finish. The voice call deadline stays at 35 seconds for a short question and grows by the extra recording time beyond 10 seconds. The response remains limited to 16 seconds and 96 KiB. Long pauses can still be interpreted as the end of a spoken turn.
+
+The Worker includes relayMs with each successful result. The watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.

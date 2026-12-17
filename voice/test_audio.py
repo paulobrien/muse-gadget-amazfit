@@ -20,7 +20,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(decoded), len(self.pcm))
         self.assertGreater(max(struct.unpack('<24000h', decoded)), 8000)
         self.assertEqual([len(p) async for p in frames(decoded)], [1920]*25)
-        for bad in (b'', self.data[:-1], self.data*12, bytes(330)):
+        for bad in (b'', self.data[:-1], self.data*32, bytes(330)):
             with self.assertRaises(ValueError):
                 decode(bad)
         reply = Reply()
@@ -29,6 +29,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bytes(reply.audio), self.pcm)
         with self.assertRaises(Full):
             Reply().write(bytes(LIMIT + 10))
+
+    def test_thirty_seconds_and_recorder_tail(self):
+        from audio import MAX_UPLOAD
+        self.assertEqual(len(decode(self.data*30)), 30*48000)
+        self.assertEqual(len(decode(self.data*31)), 31*48000)
+        with self.assertRaises(ValueError):
+            decode(self.data*31 + self.data)
+        with self.assertRaises(ValueError):
+            decode(bytes(MAX_UPLOAD+1))
 
     async def test_wait_for_input_speech_and_completion(self):
         from types import SimpleNamespace

@@ -1,6 +1,6 @@
 import { VOICE_FILE } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
-import { statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
+import { openSync, readSync, closeSync, O_RDONLY, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
@@ -53,6 +53,15 @@ Page(BasePage({
       size, erase, awake,
       request: (data, options) => this.request(data, options),
       read: (path = FILE) => readFileSync({ path }),
+      readChunk(position,length) {
+        const fd=openSync({path:FILE,flag:O_RDONLY})
+        if (fd<0) throw Error('Cannot open clip')
+        try {
+          const buffer=new ArrayBuffer(length)
+          if (readSync({fd,buffer,position,length})!==length) throw Error('Short clip')
+          return buffer
+        } finally { closeSync({fd}) }
+      },
       writeVoice: data => {
         if (!eraseFile(VOICE_FILE)) throw Error('Cannot replace voice reply')
         writeFileSync({ path: VOICE_FILE, data })
