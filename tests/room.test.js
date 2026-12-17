@@ -354,7 +354,9 @@ async function withSql(t) {
 test('SQL history survives a room restart, keeps only timing fields and matches the phone once',async t=>{
   const {room,storage,post,worker}=await withSql(t)
   room.invoke=async()=>({audio:'private-audio',ms:200,reason:'private-error',
-    timings:{clipMs:1234,replyMs:200,setupMs:-1,controlReused:true,access_token:'private-token',lookupMs:'secret'}})
+    timings:{clipMs:1234,replyMs:200,setupMs:-1,controlReused:true,access_token:'private-token',lookupMs:'secret',
+      maxGapMs:1150, maxShortfallMs:750, gapAfterMs:400, gapNewResponse:1, audioChunks:7,
+      maxWriteMs:'private',maxHoldMs:-1,responses:2,maxEmitMs:19, unknown:'private'}})
   const job=await post('turn',{audio:'private-question'})
   await room.job.pending
   const record={...job,totalMs:1700,startMs:60,up:3.53,down:4.13,uploadMs:900,firstDataMs:1500,audio:'private'}
@@ -375,6 +377,15 @@ test('SQL history survives a room restart, keeps only timing fields and matches 
   assert.equal(row.controlReused,true)
   assert.equal(row.lookupMs,undefined)
   assert.equal(row.setupMs,undefined)
+  assert.equal(row.maxGapMs,1150)
+  assert.equal(row.maxShortfallMs,750)
+  assert.equal(row.gapAfterMs,400)
+  assert.equal(row.gapNewResponse,1)
+  assert.equal(row.audioChunks,7)
+  assert.equal(row.maxWriteMs,undefined)
+  assert.equal(row.maxHoldMs,undefined)
+  assert.equal(row.maxEmitMs,19)
+  assert.equal(row.responses,2)
   const dump=JSON.stringify(storage.sql.exec('SELECT * FROM turn_metrics').toArray())
   assert.ok(!dump.includes('private') && !dump.includes(job.id) && !dump.includes('secret'))
   assert.ok(storage.due>Date.now())

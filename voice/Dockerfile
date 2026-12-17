@@ -4,7 +4,7 @@ RUN pip install --no-cache-dir imageio-ffmpeg==0.6.0 "cryptography>=46" "websock
 WORKDIR /app
 COPY .sdk/linux/src/musegadget ./musegadget
 COPY .sdk/LICENSE ./SDK-LICENSE
-COPY audio.py portrait.py server.py ./
+COPY audio.py delivery.py portrait.py server.py ./
 USER 65534
 EXPOSE 8080
 CMD ["python","-B","server.py"]

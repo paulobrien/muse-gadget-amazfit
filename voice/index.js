@@ -110,7 +110,8 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 18) {
+          if (this.job && this.job.expires>Date.now()) return busy()
+          if ((await this.engine({health:true})).version !== 19) {
             await engine.destroy()
             return send({status:'restarting'})
           }

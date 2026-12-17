@@ -102,4 +102,5 @@ async def benchmark(seconds):
         print(json.dumps(metrics), flush=True)
 
 
-asyncio.run(benchmark(int(sys.argv[1]) if len(sys.argv)>1 else 3))
+if __name__ == '__main__':
+    asyncio.run(benchmark(int(sys.argv[1]) if len(sys.argv)>1 else 3))

@@ -35,6 +35,17 @@ class MetricsTest(unittest.TestCase):
         self.assertNotIn('excess', measurements(dict(replyMs=800)))
         self.assertNotIn('outsideRelay', measurements(dict(totalMs=100, relayMs=120)))
 
+    def test_old_and_new_telemetry(self):
+        turns = [dict(minute=101, outcome='reply', maxGapMs=1100, gapAfterMs=400,
+                      maxShortfallMs=700, maxEmitMs=2, maxHoldMs='private'),
+                 dict(minute=100, outcome='reply', replyMs=2700)]
+        data = {'limit': 500, 'turns': turns}
+        shown = summary(data, now=6300)
+        self.assertIn('Longest incoming gap', shown)
+        self.assertRegex(shown, r'1100\s+700\s+400')
+        self.assertNotIn('private', shown)
+        self.assertNotIn('UTC minute', summary(data, now=6300, recent=0))
+
     def test_distribution(self):
         turns = [dict(minute=100, outcome='reply', totalMs=i*1000, startMs=300,
                       down=3.5, controlReused=i%2==0, relayMs=500) for i in range(1, 11)]

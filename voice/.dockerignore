@@ -1,6 +1,7 @@
 **
 !Dockerfile
 !audio.py
+!delivery.py
 !server.py
 !.sdk/LICENSE
 !.sdk/linux/src/musegadget/**/*.py

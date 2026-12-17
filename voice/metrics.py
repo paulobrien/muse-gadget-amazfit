@@ -64,6 +64,16 @@ def summary(report, days=30, recent=5, now=None):
         ('Final delivery lower bound', 'deliveryFloor'),
         ('Saved time outside relay', 'outsideRelay'),
         ('Reception beyond audio duration', 'excess'),
+        ('SDK input span', 'incomingSpanMs'),
+        ('  Longest incoming gap', 'maxGapMs'),
+        ('  Longest uncovered gap', 'maxShortfallMs'),
+        ('  Total uncovered gaps', 'totalShortfallMs'),
+        ('  Longest SDK confirmation hold', 'maxHoldMs'),
+        ('  Longest SDK queue gap', 'maxQueueGapMs'),
+        ('  Longest output gap', 'maxSinkGapMs'),
+        ('  Slowest output write', 'maxWriteMs'),
+        ('  Slowest batch publication', 'maxEmitMs'),
+        ('  Peak event loop delay', 'maxLoopLagMs'),
         ('Question length', 'clipMs'),
         ('Answer length', 'replyMs')]:
         add(label, field)
@@ -81,6 +91,18 @@ def summary(report, days=30, recent=5, now=None):
             parts = [f"{row[field]/1000:9.2f}" if field in row else '        -'
                      for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay', 'excess')]
             lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts))
+    details = [t for t in turns[:recent] if 'maxGapMs' in t]
+    if details:
+        lines += ['', 'Delivery timings in ms. After is audio delivered before the largest uncovered gap.',
+                  'UTC minute          InGap  Uncovered   After  NewResp    Hold   Queue    Sink   Write    Emit     Lag']
+        for turn in details:
+            dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
+            row = measurements(turn)
+            columns = [('maxGapMs', 7), ('maxShortfallMs', 10), ('gapAfterMs', 7),
+                       ('gapNewResponse', 8), ('maxHoldMs', 7), ('maxQueueGapMs', 7),
+                       ('maxSinkGapMs', 7), ('maxWriteMs', 7), ('maxEmitMs', 7), ('maxLoopLagMs', 7)]
+            fields = [f"{round(row[k]):{w}}" if k in row else '-'.rjust(w) for k, w in columns]
+            lines.append(f"{dt:%Y-%m-%d %H:%M}  " + ' '.join(fields))
     return '\n'.join(lines)
 
 

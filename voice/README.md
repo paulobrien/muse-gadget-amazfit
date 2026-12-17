@@ -167,7 +167,7 @@ From 0.4.8 the phone requests `edge: 224` on POST /avatar. The converter fits th
 
 Engine 15 fades the outer 14 pixels of each 212-pixel pose to black before tiling. The mask stays fixed across frames to avoid flicker and leaves the central 184 × 184 pixels unchanged. This softens cutoffs already present in Muse's video. The six-pixel margin and original palette sampling stay intact. Only the 224-pixel format uses the new revision prefix `watch-sheet-v3-224-f14/`. A linked 0.4.8 watch downloads it on the next idle check without a new app install. Source clips in R2 and the ESP32 renderer remain unchanged.
 
-Deploy the matching Worker and container together. The Worker expects engine version 18. Its converter blends only the border strips, avoiding per-pixel expressions in the centre. The watch revision stays the same so existing installations keep their working artwork. To exercise conversion even when the five-minute cache is warm, pass `fresh: True` with `avatar: True` and `edge: 224` to the private admin probe. A failed check keeps the last good sheet. The probe distinguishes timeouts, invalid clips, missing clips and unavailable identities. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
+Deploy the matching Worker and container together. The Worker expects engine version 19. Its converter blends only the border strips, avoiding per-pixel expressions in the centre. The watch revision stays the same so existing installations keep their working artwork. To exercise conversion even when the five-minute cache is warm, pass `fresh: True` with `avatar: True` and `edge: 224` to the private admin probe. A failed check keeps the last good sheet. The probe distinguishes timeouts, invalid clips, missing clips and unavailable identities. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
 
 Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
 
@@ -186,6 +186,24 @@ The authenticated check returns only an avatar status and, when ready, the conve
 The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of compressed question data before base64 encoding. The decoder accepts up to 31 seconds of PCM to allow the last packet to finish. The voice call deadline stays at 35 seconds for a short question and grows by the extra recording time beyond 10 seconds. The original protocol limits replies to 16 seconds and 96 KiB. Long pauses can still be interpreted as the end of a spoken turn.
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
+
+## Relay engine 19
+
+This release adds numeric diagnostics for pauses. It leaves audio, timeouts, connection reuse and the watch protocol unchanged. No new network route is required. Old history rows simply have no per-gap details. The report prints per-turn details in milliseconds for recent instrumented replies.
+
+| Field | Interpretation |
+| --- | --- |
+| InGap | Longest interval between accepted PCM chunks observed inside the SDK. This includes any delay upstream, in the network or in reading events locally. |
+| Uncovered | Largest portion of a gap remaining after using all previously received audio at normal playback speed. This is a virtual playback calculation. The watch waits for the complete file. |
+| After, NewResp | Audio duration received before the largest uncovered gap and a 0/1 flag for a new response opening between the two chunks. Ignore these if Uncovered is zero. |
+| Hold | Longest wait from held audio to the SDK clearing its confirmation buffer. |
+| Queue, Sink | Longest spacing at playback queue admission and at actual relay output writes. |
+| Write, Emit | Slowest synchronous output write including encoding and publication, and slowest batch publication alone. |
+| Lag | Peak lateness of a 100 ms event-loop timer. |
+
+Compare large incoming gaps against Hold, Write, Emit and Lag. A high Lag may affect all other timings. Independent maxima need not coincide. These counters cannot distinguish Muse generation from network delays before SDK acceptance. They store no audio, identifiers, transcripts or individual event lists.
+
+The instrumentation observes the pinned SDK's private hold and playback queue hooks. Check their call order before changing SDK revisions. Run `voice/test_delivery.py` with `voice/benchmark.py` in the local engine image. The synthetic tests exercise withheld chunks and a slow synchronous writer, require byte-identical output and do not open a Muse connection.
 
 ## Relay engine 18
 

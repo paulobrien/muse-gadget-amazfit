@@ -15,6 +15,7 @@ from musegadget.link_client import DeviceDescription, LinkSession
 from musegadget.voice_call import (VoiceCall, FRAME_BYTES, Working, ResponseStarted,
                                    ResponseDone, PlaybackFlushed, InputSuppressed, pcm_rms)
 from portrait import read_key, sheet
+from delivery import Delivery
 from audio import decode, encode, encoder
 
 logging.disable(logging.CRITICAL)
@@ -113,6 +114,7 @@ class Reply:
 
     def __init__(self, segments=None):
         self.segments = segments
+        self.delivery = Delivery()
         self.continuous = isinstance(segments, ContinuousSegments)
         self.started = time.monotonic()
         self.received = 0
@@ -161,6 +163,7 @@ class Reply:
             if self.working:
                 self.completed = False
         elif isinstance(ev, ResponseStarted):
+            self.delivery.responses += 1
             self.response_id = ev.response_id
             self.open = True
             self.settled = self.completed = self.cancelled = False
@@ -182,6 +185,8 @@ class Reply:
         return 0
 
     def write(self, data):
+        now = time.monotonic()
+        self.delivery.output(now)
         if pcm_rms(data) >= 300:
             self.last = time.monotonic()
             if self.first is None:
@@ -196,6 +201,7 @@ class Reply:
             self.segments.push(self.audio)
         if not self.continuous and len(self.audio) == LIMIT:
             raise Full()
+        self.delivery.write = max(self.delivery.write, time.monotonic() - now)
         return 0
 
 
@@ -212,6 +218,21 @@ class MeasuredCall(VoiceCall):
     sent = 0
     source_done = False
     first_send = last_send = cleanup = None
+
+    # Observe the pinned SDK's accepted PCM before and after turn confirmation.
+    # Keep its gating, buffering, drop policy and frame order untouched.
+    def _hold(self, held, size):
+        if isinstance(held, tuple):
+            self.delivery.held_audio(size, time.monotonic())
+        return super()._hold(held, size)
+
+    def _clear_waiting(self):
+        self.delivery.release(time.monotonic())
+        return super()._clear_waiting()
+
+    def _queue_pcm(self, pcm, response_id):
+        self.delivery.queue(len(pcm), time.monotonic())
+        return super()._queue_pcm(pcm, response_id)
 
     async def _event(self, event):
         admitted = await super()._event(event)
@@ -311,7 +332,9 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     def publish(part):
         if continuous and _current is not None and _current.owner[0] == node:
             _current.until = time.monotonic() + 75
+        before = time.monotonic()
         emit(part)
+        reply.delivery.emit = max(reply.delivery.emit, time.monotonic() - before)
     if packets:
         segments = GrowingFile(publish, packets)
     else:
@@ -322,6 +345,8 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
                         overall_timeout=deadline, cleanup_timeout=3, on_event=reply.event)
     call.expected = (len(pcm) + FRAME_BYTES - 1) // FRAME_BYTES
     reply.call = call
+    call.delivery = reply.delivery
+    reply.delivery.monitor()
     try:
         source = frames(pcm, reply, speed)
         if speed == 1:
@@ -331,6 +356,7 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     except Full:
         metrics["limited"] = True
     finally:
+        reply.delivery.finish(metrics)
         reply.cancel_tail()
         reply.call = None
         finished = time.monotonic()
@@ -461,7 +487,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':18}
+        return {'version':19}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))

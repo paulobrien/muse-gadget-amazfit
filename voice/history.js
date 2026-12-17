@@ -4,7 +4,9 @@ const DAY=86400000
 const DAYS=30, LIMIT=500
 const durations=['clipMs','replyMs','lookupMs','controlMs','transportMs','connectMs',
   'setupMs','sendMs','afterSendMs','firstAudioMs','receivingMs','tailMs','cleanupMs',
-  'disconnectMs','voiceMs','decodeMs','encodeMs','engineMs']
+  'disconnectMs','voiceMs','decodeMs','encodeMs','engineMs','incomingSpanMs',
+  'maxGapMs','maxShortfallMs','totalShortfallMs','gapAfterMs','maxHoldMs',
+  'maxQueueGapMs','maxSinkGapMs','maxWriteMs','maxEmitMs','maxLoopLagMs']
 const valid=(value,max=DAY)=>Number.isFinite(value) && value>=0 && value<=max
 function copyMs(row,source,fields) {
   for (const field of fields) {
@@ -41,7 +43,7 @@ export class TurnHistory {
     for (const field of ['controlReused','endAck','drained','settled','limited']) {
       if (typeof t?.[field]==='boolean') relay[field]=t[field]
     }
-    for (const field of ['speed','parts','inputFrames','sentFrames']) {
+    for (const field of ['speed','parts','inputFrames','sentFrames','responses','audioChunks','gapNewResponse']) {
       if (Number.isInteger(t?.[field]) && valid(t[field],5000000)) relay[field]=t[field]
     }
     const outcome=job.cancelled?'cancelled':job.result?.audio?'reply':'failed'
