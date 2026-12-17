@@ -237,7 +237,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         if (src.endsWith('224-0.png')) return {width:528,height:704}
         return {width:672,height:896}
       },
-      widget: { BUTTON: 1, TEXT: 2, ARC: 3, IMG: 4, IMG_ANIM: 5 },
+      widget: { BUTTON: 1, TEXT: 2, ARC: 3, IMG: 4, IMG_ANIM: 5, FILL_RECT: 6 },
       anim_status: { START: 1, STOP: 3 }, event: { CLICK_DOWN: 7, MOVE: 8, CLICK_UP: 9, MOVE_OUT: 10 },
       prop: { ANIM_STATUS:'anim_status', VISIBLE: 'visible', MORE: 'more', TEXT: 'text' }, align: {},
       createWidget(type, properties) {

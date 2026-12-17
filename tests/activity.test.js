@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {activityReader} from '../lib/activity.js'
+import {activityReader,inspectRecording} from '../lib/activity.js'
 
 // Each mock Opus packet contains a single 20 ms SILK/hybrid activity flag.
 function run({clock=now=>now-600, active=t=>t<6000, fragment=0, probe=false}={}) {
@@ -57,4 +57,61 @@ test('falling behind, a single stale batch, no speech or a late restart cannot t
   }
   assert.equal(run({active:()=>false}).seen,false)
   assert.equal(run({active:t=>t<6000 || t>=7480}).stopped,undefined)
+})
+
+function micData(count, start=20, end=120, length=11) {
+  const data=new Uint8Array(length*count)
+  for(let n=0;n<count;n++) data.set([0,0,0,length-8,0,0,0,n,104,n>=start && n<end ? 128 : 0,0],n*length)
+  return data
+}
+
+test('stale length and ignored nonzero file offsets cannot replay opening silence',()=>{
+  const data=micData(250)
+  let size=0, state
+  const live={}
+  const io={size:()=>0,peekRecording:(_,len)=>data.slice(0,Math.min(size,len)),read:()=>data}
+  const scan=activityReader(io,0,live)
+  for(let t=200;t<=4000;t+=200) {
+    size=t/20*11
+    state=scan(t)
+    if(t<4000) assert.notEqual(state,'stop')
+  }
+  assert.equal(state,'stop')
+  assert.deepEqual(inspectRecording(io,data.length,live),
+    {audio:5000,active:2000,match:true,live:4000,liveActive:2000,toc:104})
+  data[9]^=128
+  assert.equal(inspectRecording(io,data.length,live).match,false)
+})
+
+test('4.3s of genuine buffered speech stays manual and is visible on the final check',()=>{
+  const data=micData(400,185,300)
+  const live={}
+  const io={size:()=>0,peekRecording:()=>data.subarray(0,185*11),read:()=>data}
+  assert.equal(activityReader(io,0,live)(8000),'Audio delayed')
+  assert.equal(live.delay,4300)
+  assert.equal(live.seen,false)
+  const report=inspectRecording(io,data.length,live)
+  assert.equal(report.match,true)
+  assert.equal(report.liveActive,0)
+  assert.equal(report.active,2300)
+  assert.equal(report.audio,8000)
+  assert.equal(inspectRecording(io,data.length-1,live),null)
+  assert.equal(inspectRecording(io,100000,live),null)
+})
+
+test('large files switch to a checked overlap, wrong offset or changed bytes fail closed',()=>{
+  const data=micData(1250,10,1020,70)
+  for (const ignore of [false,true]) {
+    let size=0, state
+    const scan=activityReader({peekRecording:(at,n)=>{
+      if(ignore) at=0
+      return data.slice(at,Math.min(size,at+n))
+    }},0)
+    for(let t=200;t<=22000;t+=200) {
+      size=t/20*70
+      state=scan(t)
+      if(state.startsWith('Stop •') || state==='stop') break
+    }
+    assert.equal(state,ignore ? 'Stop • file changed' : 'stop')
+  }
 })
