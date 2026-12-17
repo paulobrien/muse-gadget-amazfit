@@ -117,6 +117,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       assert.equal(JSON.parse(body).id,'job')
       if (turns===4 || turns===5) {
         const part=JSON.parse(body).part
+        if (turns===5 && part===6) await new Promise(resolve=>{release=resolve})
         return {body:{part,growing:true,more:part<(turns===5?6:1),audio:sample.toString('base64'),ms:1600}}
       }
       if (turns===3) {
@@ -433,8 +434,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     timer()
     tap('Stop & send')
     timer()
-    await waitFor('Buffering')
-    assert.equal(played,'data://muse-voice-0.opus')
+    await waitFor('1.6s of audio')
+    assert.ok(shown().includes('Downloading'))
+    assert.equal(plays,before.plays+4)
     assert.deepEqual(Buffer.from(files.get('muse-voice-0.opus')),sample)
     for(let i=0;i<60 && !release;i++) await new Promise(resolve=>setTimeout(resolve,3))
     release()
@@ -463,16 +465,22 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     timer()
     tap('Stop & send')
     timer()
-    // The mock decoder completes immediately at the initially opened length.
+    // Hold the last binary batch. There are already 9.6 seconds of playable
+    // data on disk, beyond the old early-start threshold.
+    await waitFor('9.6s of audio')
+    assert.equal(plays,prior+2)
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(6).fill(sample)))
+    release()
     await waitFor('Muse reply')
     assert.equal(turns,5)
-    assert.equal(played,'data://muse-voice-0.opus')
-    assert.deepEqual(Buffer.from(files.get('muse-voice-0.opus')),Buffer.concat(Array(3).fill(sample)))
+    assert.equal(played,'data://muse-reply.opus')
+    assert.equal(plays,prior+3)
+    assert.ok(!files.has('muse-voice-0.opus'))
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(7).fill(sample)))
     assert.equal(opened,closed)
     tap('Play reply')
     assert.equal(played,'data://muse-reply.opus')
-    assert.equal(plays,prior+5)
+    assert.equal(plays,prior+4)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)

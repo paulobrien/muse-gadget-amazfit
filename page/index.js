@@ -23,6 +23,11 @@ function eraseFile(path) {
 
 function erase() {
   const original = eraseFile(FILE)
+  const reply = eraseReply()
+  return eraseFile(RETURN_FILE) && original && reply
+}
+
+function eraseReply() {
   const reply = eraseFile(VOICE_FILE)
   let cleaned=true
   // Sweep only our reply files, including any left over from a closed page.
@@ -37,7 +42,7 @@ function erase() {
     while (size(partFile(count))>0) count++
     for (let i=Math.max(9,count)-1;i>=0;i--) if (!eraseFile(partFile(i))) cleaned=false
   }
-  return eraseFile(RETURN_FILE) && original && reply && cleaned
+  return reply && cleaned
 }
 
 function awake(active) {
@@ -63,11 +68,11 @@ Page(BasePage({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
       opus: codec.OPUS,
-      size, erase, awake,
+      size, erase, eraseReply, awake,
       request: (data, options) => this.request(data, options),
       read: (path = FILE) => readFileSync({ path }),
-      readChunk(position,length,path=FILE) {
-        const fd=openSync({path,flag:O_RDONLY})
+      readChunk(position,length) {
+        const fd=openSync({path:FILE,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')
         try {
           const buffer=new ArrayBuffer(length)

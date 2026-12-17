@@ -150,6 +150,10 @@ The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of co
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
 
+## Complete downloads in 0.4.16
+
+The watch keeps the binary transport, prefetch and engine 17 protocol. The growing flag selects one continuous encoding on the relay. The watch now waits for the final batch and checks the saved file length before opening the player. Playback and replay share the same file. On an older relay that returns independent clips, it waits until all clips are saved before starting them in sequence. The download timer renews with incoming data. Cancelling or failing a transfer discards partial files. No relay change is required.
+
 ## Binary Bluetooth audio in 0.4.15
 
 The watch asks for `binary: 1` during the JSON start request. Only a matching confirmation enables binary audio for the turn. The phone handles the existing Base64 relay interface and prefetches the next batch. The Cloudflare Worker and engine 17 are unchanged. The watch never sends a second copy of a question to retry with a different transport.
