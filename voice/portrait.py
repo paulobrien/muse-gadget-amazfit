@@ -89,13 +89,30 @@ def accent_pair(rgb):
     return pastel(main,0.49) + pastel(other,0.38)
 
 
+FEATHER = 14
+
+
+def watch_layout():
+    # Ease each axis independently to black. Corners get a smooth product
+    # rather than a diagonal crease. The mask stays fixed across all poses.
+    def smooth(axis, dimension):
+        return (f"st(0,clip((min({axis},{dimension}-1-{axis})-6)/{FEATHER},0,1));"
+                "ld(0)*ld(0)*(3-2*ld(0))")
+    mask = f"({smooth('X','W')})*({smooth('Y','H')})"
+    channels = ':'.join(f"{c}='round({c}(X,Y)*{mask})'" for c in 'rgb')
+    # Convert after padding, as in the previous renderer. Scaling directly
+    # to planar RGB changes colours even in the fully opaque centre.
+    return ("scale=212:212,pad=224:224:6:6:black,format=rgb24,format=gbrp,"
+            f"geq={channels}:i=nearest")
+
+
 def sheet(data, key, edge=176):
     if edge not in (176, 224):
         raise ValueError('Invalid cell size')
     stream, count = idle(data, key)
     step = min(4, count//12)
     # Pad each complete pose before tiling so a neighbour can't bleed into it.
-    layout = 'scale=212:212,pad=224:224:6:6:black' if edge == 224 else 'scale=176:176'
+    layout = watch_layout() if edge == 224 else 'scale=176:176'
     command = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
                '-protocol_whitelist','pipe','-max_pixels','36864','-f','h264','-i','pipe:0',
                '-an','-vf',f"select='not(mod(n,{step}))',{layout},tile=3x4",
@@ -106,6 +123,8 @@ def sheet(data, key, edge=176):
         raise ValueError('Invalid sheet')
     # Sample the same twelve frames without modifying the PNG transfer.
     result = {'edge':edge,'png':base64.b64encode(raw).decode('ascii')}
+    if edge == 224:
+        result['feather'] = FEATHER
     try:
         sample = command[:command.index('-vf')] + [
             '-vf', f"select='not(mod(n,{step}))'" + ('' if edge == 224 else ',scale=24:24'),

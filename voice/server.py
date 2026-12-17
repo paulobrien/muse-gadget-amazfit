@@ -354,7 +354,7 @@ def turn(payload, emit=None):
         time.sleep(0.5)
         return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':13}
+        return {'version':14}
     if 'idle' in payload:
         return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
     portrait = payload.get('portrait') is True

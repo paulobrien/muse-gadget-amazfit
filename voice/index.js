@@ -94,7 +94,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 13) {
+          if ((await this.engine({health:true})).version !== 14) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -114,7 +114,7 @@ export class Room extends DurableObject {
           const id = await this.updatePicture(current,null,diagnostic,edge)
           const pic = edge===224 ? this.largePicture : this.picture
           return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,
-            ...(edge===224 ? {edge,sideFrames:pic.sideFrames} : {}),
+            ...(edge===224 ? {edge,feather:pic.feather,sideFrames:pic.sideFrames} : {}),
             ...(options.theme ? {theme:!!pic.palette} : {})} : diagnostic)
         }
         const result = await this.invoke(current,{probe:true})
@@ -217,7 +217,7 @@ export class Room extends DurableObject {
     // Identity lookups never rotate tokens or register another control connection.
     const {key} = await this.invoke(current,{portrait:true})
     if (!keyPattern.test(key)) return null
-    const id = await digest((edge===224 ? 'watch-sheet-v2-224/' : 'watch-sheet-v1/')+key)
+    const id = await digest((edge===224 ? 'watch-sheet-v3-224-f14/' : 'watch-sheet-v1/')+key)
     if (id === installed || (this[slot]?.id===id && this[slot].expires>Date.now())) return id
     diagnostic.avatar='clip pending'
     const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
@@ -226,10 +226,11 @@ export class Room extends DurableObject {
     let raw=''
     for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
     diagnostic.avatar='conversion failed'
-    const {png,palette,edge:actual,sideFrames} = await this.engine({key,idle:btoa(raw),edge})
-    if (edge===224 && actual!==edge) return null
+    const {png,palette,edge:actual,feather,sideFrames} = await this.engine({key,idle:btoa(raw),edge})
+    // Never cache a hard-edged sheet under the new revision during rollout.
+    if (edge===224 && (actual!==edge || feather!==14)) return null
     if (!png || png.length>(edge===224 ? 2500000 : 1600000) || !png.startsWith('iVBOR')) return null
-    const picture = {id, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    const picture = {id, feather, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
     this[slot]=picture
     setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
     return id
