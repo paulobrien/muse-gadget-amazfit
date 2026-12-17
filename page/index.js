@@ -66,8 +66,8 @@ Page(BasePage({
       size, erase, awake,
       request: (data, options) => this.request(data, options),
       read: (path = FILE) => readFileSync({ path }),
-      readChunk(position,length) {
-        const fd=openSync({path:FILE,flag:O_RDONLY})
+      readChunk(position,length,path=FILE) {
+        const fd=openSync({path,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')
         try {
           const buffer=new ArrayBuffer(length)

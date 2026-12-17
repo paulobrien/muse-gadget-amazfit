@@ -115,9 +115,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       ms += 2000
       assert.ok(url.endsWith('/result'))
       assert.equal(JSON.parse(body).id,'job')
-      if (turns===4) {
+      if (turns===4 || turns===5) {
         const part=JSON.parse(body).part
-        return {body:{part,growing:true,more:part===0,audio:sample.toString('base64'),ms:1600}}
+        return {body:{part,growing:true,more:part<(turns===5?6:1),audio:sample.toString('base64'),ms:1600}}
       }
       if (turns===3) {
         const part=JSON.parse(body).part
@@ -458,6 +458,21 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(opened,closed)
     tap('Play reply')
     assert.equal(plays,prior+2)
+    tap('Done')
+    tap('Record')
+    timer()
+    tap('Stop & send')
+    timer()
+    // The mock decoder completes immediately at the initially opened length.
+    await waitFor('Muse reply')
+    assert.equal(turns,5)
+    assert.equal(played,'data://muse-voice-0.opus')
+    assert.deepEqual(Buffer.from(files.get('muse-voice-0.opus')),Buffer.concat(Array(3).fill(sample)))
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(7).fill(sample)))
+    assert.equal(opened,closed)
+    tap('Play reply')
+    assert.equal(played,'data://muse-reply.opus')
+    assert.equal(plays,prior+5)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)
