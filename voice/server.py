@@ -13,6 +13,7 @@ from musegadget import __version__, muse_api, server_hosts, tls
 from musegadget.link_client import DeviceDescription, LinkSession
 from musegadget.voice_call import (VoiceCall, FRAME_BYTES, Working, ResponseStarted,
                                    ResponseDone, PlaybackFlushed, InputSuppressed, pcm_rms)
+from portrait import read_key, sheet
 from audio import decode, encode
 
 logging.disable(logging.CRITICAL)
@@ -149,7 +150,7 @@ async def exchange(device, vm, pcm, metrics):
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -166,6 +167,8 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None):
     stage = 'transport'
     try:
         await link.wait_transport_ready(15)
+        if portrait:
+            return {'key': await read_key(link)}
         if register:
             stage = 'register'
             await link.wait_registered(12)
@@ -227,11 +230,14 @@ def failure_code(exc):
 
 def turn(payload):
     if payload.get('health') is True:
-        return {'version':5}
+        return {'version':6}
+    if 'idle' in payload:
+        return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'])
+    portrait = payload.get('portrait') is True
     start = time.monotonic()
     probe = payload.get('probe') is True
     pcm = None
-    if not probe:
+    if not probe and not portrait:
         try:
             pcm = decode(base64.b64decode(payload['audio'], validate=True))
         except (ValueError, KeyError, TypeError):
@@ -241,6 +247,8 @@ def turn(payload):
         return {'error': 'Muse host'}
     api = muse_api.api_root(d['api_url_v2'])
     vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
+    if portrait and status != 200:
+        return {'key': None}  # Token rotation belongs to the serialised voice path.
     if status == 401:
         tokens, code = muse_api.refresh_device_token(d['refresh_token'], d['node_id'], api)
         if not tokens:
@@ -253,6 +261,8 @@ def turn(payload):
     if len(matches) != 1:
         return {'error': 'Check Muse VM'}
     try:
+        if portrait:
+            return asyncio.run(ask(d, matches[0], None, portrait=True))
         metrics = {}
         result = asyncio.run(exchange(d, matches[0], pcm, metrics))
         if probe and result.get('status') == 'ready':
@@ -273,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if self.path != '/turn' or not 0 < size <= 180000:
+            if self.path != '/turn' or not 0 < size <= 1410000:
                 return self.send_error(400)
             result = turn(json.loads(self.rfile.read(size)))
         except Exception:

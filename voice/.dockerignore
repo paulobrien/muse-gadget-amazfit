@@ -5,3 +5,5 @@
 !.sdk/LICENSE
 !.sdk/linux/src/musegadget/**/*.py
 !.sdk/linux/src/musegadget/*.py
+
+!portrait.py

@@ -39,10 +39,13 @@ function awake(active) {
   } catch (_) {}
 }
 
-let session
+import TransferFile from '@zos/ble/TransferFile'
+import { watchPortrait } from '../lib/outfit'
+
+let session, render, stopSync
 Page(BasePage({
   build() {
-    const render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse())
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
@@ -63,8 +66,25 @@ Page(BasePage({
       cancel: timer => clearInterval(timer)
     }, render)
     session.open()
+    try {
+      const files = new TransferFile()
+      const inbox = files.getInbox ? files.getInbox() : files.inbox
+      const event = files.getInbox ? 'NEWFILE' : 'newfile'
+      stopSync = watchPortrait({
+        size,now:()=>Date.now(),idle:()=>render.idle,
+        read:path=>readFileSync({path,encoding:'utf8'}),
+        write:(path,data)=>writeFileSync({path,data,encoding:'utf8'}),
+        request:data=>this.request(data,{timeout:5000}),
+        every:(fn,ms)=>setInterval(fn,ms),cancel:id=>clearInterval(id),
+        listen:fn=>inbox.on(event,fn),unlisten:fn=>inbox.off(event,fn),
+        next:()=>inbox.getNextFile(),display:src=>render.display(src)
+      })
+    } catch (_) { /* Keep the bundled animation on unsupported firmware. */ }
   },
   onDestroy() {
+    if (stopSync) stopSync()
+    stopSync=null
     if (session) session.close()
+    if (render) render.close()
   }
 }))

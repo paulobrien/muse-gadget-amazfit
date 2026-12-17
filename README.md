@@ -1,6 +1,6 @@
 # Muse Mic for Amazfit Active 3 Premium
 
-Muse Mic 0.3.1 shows transfer speeds and total response time on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
+Muse Mic 0.4.0 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and total response time on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
 
 ## Install and test
 
@@ -27,6 +27,16 @@ Rates count Opus payload bytes and exclude the phone's measured waits for the re
 
 If a test fails, note the message and the last percentage shown. No need to share speech or recorded files.
 
+## Avatar and outfit updates
+
+The shareable build starts with an original animated character. The personal local build starts with your own exported five-second loop. Both use [Zepp's native frame animation](https://docs.zepp.com/docs/reference/device-app-api/newAPI/ui/widget/IMG_ANIM/). The voice controls still require a tap to record and a separate tap to send.
+
+The update prototype requires the matching [relay](voice/README.md) and an existing avatar service. While the watch app is open it checks after five seconds at idle and then at most once every 15 minutes in that session. The phone must already be linked. The relay looks up the current Muse revision and requests only its matching idle clip from Cloudflare. The ESP32 must have populated that cache. A missing or expired clip, unrefreshed credentials or an interrupted transfer leaves the last working loop in place. This version has no background service when the watch app is closed.
+
+The phone [converts the image](https://docs.zepp.com/docs/reference/side-service-api/image-convert/) and [sends one file](https://docs.zepp.com/docs/reference/side-service-api/transfer-file/) holding twelve frames. The watch switches between two file slots after checking the incoming file and dimensions. The synced loop uses the black background in the ESP32 pack and plays at four frames per second. It replaces the bundled loop while keeping the watch controls and activity effects. The avatar cache persists independently of audio cleanup. Removing a recording does not delete the avatar. Treat the phone and watch as personal devices.
+
+Before wider use, verify on hardware that Zepp can convert the 528 × 704 sheet, that the transferred file is readable via `data://`, and that the image widget crops each frame correctly. Test a second launch offline, an interrupted update and a new outfit. Local tests simulate these platform APIs.
+
 ## What crosses Bluetooth
 
 The watch uses [Zepp ZML](https://zepp-health.github.io/zml/api). The diagnostic echo uses binary chunks of up to 3072 bytes. For Muse, the side service checks authorisation first, receives blocks of up to 1950 bytes encoded in base64, submits the clip over HTTPS, polls for the answer and returns it in chunks. Clips are limited to 96 KiB. The phone stores only its revocable bearer in Zepp settings. Treat the paired phone as trusted.
@@ -45,7 +55,16 @@ npm run build
 npm run check:build
 ```
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.3.1.zpk` from `dist/Muse-Mic.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.4.0.zpk` from `dist/Muse-Mic.zab`.
+
+Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
+
+```powershell
+npm run build -- "C:\private\idle.mp4"
+./scripts/check-build.ps1 -Personal
+```
+
+The private result has a separate `-personal` suffix under the ignored dist folder. Keep this bundle private. The preview command always uses the original character and rejects a clip argument. It never needs a personal animation to exercise Cloudflare sync.
 
 For a fresh QR code, sign in using `zeus login` if needed and run `npm run preview`. This uploads a fresh app build and bundled source to Zepp's developer preview service. Keep the QR private. `scripts/zeus.js` explicitly selects the app files and dependency entry points to package. The numeric app ID is a development placeholder.
 

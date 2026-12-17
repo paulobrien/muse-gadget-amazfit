@@ -14,7 +14,7 @@ const keyPattern = /^[0-9a-f]{64}$/
 const codePattern = /^[0-9a-f]{12}$/
 const pathOf = req => new URL(req.url).pathname
 const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /,'')
-const appPaths = ['/status','/turn','/result']
+const appPaths = ['/status','/turn','/result','/avatar','/portrait']
 const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
 const busy = () => send({error:'Busy'},409)
 
@@ -24,8 +24,8 @@ export default {
       const url = new URL(req.url)
       const path = url.pathname
       if (url.protocol !== 'https:' || url.search) return reject()
-      if (req.method === 'GET' && path === '/health') return send({version:'0.3.0'})
-      if (req.method !== 'POST') return reject()
+      if (req.method === 'GET' && path === '/health') return send({version:'0.4.0'})
+      if (req.method !== (path === '/portrait' ? 'GET' : 'POST')) return reject()
       if (path === '/link') {
         const key = random()
         return send({key,code:(await digest(key)).slice(0,12)})
@@ -35,7 +35,7 @@ export default {
         if (!keyPattern.test(env.ADMIN) || !crypto.subtle.timingSafeEqual(
           new TextEncoder().encode(token(req)), new TextEncoder().encode(env.ADMIN))) return reject()
       } else if (!appPaths.includes(path)) return reject()
-      const n = Number(req.headers.get('Content-Length') || -1)
+      const n = path === '/portrait' ? 0 : Number(req.headers.get('Content-Length') || -1)
       if (n < 0 || n > (path === '/turn' ? 132000 : 30000)) return send({error:'Clip size'},413)
       return await env.ROOM.get(env.ROOM.idFromName('watch')).fetch(req)
     } catch { return send({error:'Relay offline'},503) }
@@ -62,7 +62,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 5) {
+          if ((await this.engine({health:true})).version !== 6) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -76,7 +76,7 @@ export class Room extends DurableObject {
       const answer = await this.engine({audio:'AA=='})
       return send({codec:answer.error === 'Clip format',engineVersion:(await this.engine({health:true})).version})
     }
-    const body = await req.json()
+    const body = path === '/portrait' ? {} : await req.json()
     if (path === '/admin/phone') {
       if (!codePattern.test(body.code) || this.lock) return busy()
       this.job = null
@@ -97,6 +97,20 @@ export class Room extends DurableObject {
     const fingerprint = await digest(token(req))
     const code = fingerprint.slice(0,12)
     const allowed = await store.get('phone')
+    if (path === '/avatar' || path === '/portrait') {
+      // Never authorise an image from a short link code. The client cannot choose an R2 key.
+      if (!current || allowed !== fingerprint) return reject()
+      if (path === '/portrait') {
+        const pic = this.picture
+        if (!pic || pic.expires <= Date.now() || req.headers.get('X-Muse-Revision') !== pic.id) return reject()
+        return new Response(pic.data, {headers:{'content-type':'image/png','cache-control':'private, no-store'}})
+      }
+      if (this.lock) return busy()
+      if (!this.refresh) this.refresh = this.updatePicture(current,body.revision).finally(()=>{ this.refresh=null })
+      const id = await this.refresh
+      if (await store.get('phone') !== fingerprint) return reject()
+      return send({revision:id})
+    }
     if (allowed !== fingerprint && allowed !== code) return send({code})
     if (allowed === code) await store.put('phone',fingerprint)
     if (!current) return send({error:'Pair Muse'})
@@ -125,6 +139,26 @@ export class Room extends DurableObject {
     job.pending = this.run(job,current,body.audio)
     this.ctx.waitUntil(job.pending)
     return send({id:job.id})
+  }
+
+  async updatePicture(current, installed) {
+    // Only this VM's canonical image and revision may select a cached clip.
+    // Identity lookups never rotate tokens or register another control connection.
+    const {key} = await this.invoke(current,{portrait:true})
+    if (!keyPattern.test(key)) return null
+    const id = await digest('watch-sheet-v1/'+key)
+    if (id === installed || (this.picture?.id===id && this.picture.expires>Date.now())) return id
+    const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
+    if (!file || file.size > 1048576) { await file?.body?.cancel(); return null }
+    const data = new Uint8Array(await file.arrayBuffer())
+    let raw=''
+    for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
+    const {png} = await this.engine({key,idle:btoa(raw)})
+    if (!png || png.length>1600000 || !png.startsWith('iVBOR')) return null
+    const picture = {id, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    this.picture=picture
+    setTimeout(()=>{ if (this.picture===picture) this.picture=null },300000)
+    return id
   }
 
   async engine(payload) {

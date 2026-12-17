@@ -1,6 +1,6 @@
 # Voice relay and pairing
 
-The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The existing avatar service has separate storage and credentials.
+The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The avatar service keeps its own credentials. This version also binds the existing muse-avatar-packs R2 bucket to the watch Worker. Its code only reads from the bucket.
 
 ## Build and deploy from the project root
 
@@ -13,6 +13,7 @@ python -m venv .local/pair-venv
 .local/pair-venv/Scripts/python.exe -m pip install -r voice/requirements-win.txt
 docker build -t muse-watch-voice:local voice
 Get-Content -Raw voice/test_audio.py | docker run --rm -i --network none muse-watch-voice:local python -B -
+Get-Content -Raw voice/test_portrait.py | docker run --rm -i --network none muse-watch-voice:local python -B -
 ./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
 ```
 
@@ -46,7 +47,7 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 
 ## Reply latency
 
-The watch and phone still run 0.3.0. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The SDK sends input at speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.
+The timing measurements below used the 0.3.0 watch and phone. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The SDK sends input at speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.
 
 The SDK normally waits seven seconds for inactivity. After input ends, the relay requires audible output and a completion or settlement signal before using a 950 ms idle window. Open, cancelled and working responses keep the longer wait. The SDK still handles late audio, active turns and end-call acknowledgement. An unusually long gap after a completion signal could still clip the end of a reply.
 
@@ -72,3 +73,11 @@ The local admin check below includes timings for the last watch request while th
 - `engineMs` measures the successful container request, including the VM lookup, connection, voice turn and encoding.
 - `firstAudioMs` starts at voice call setup and ends with the first audible output. `tailMs` runs from the last audible output to SDK call closure. `settled` indicates whether the short idle window was selected.
 - Watch recording, Bluetooth transfer, phone polling and local playback are outside these timings.
+
+## Avatar relay in 0.4.0
+
+Deploy the matching Worker and version 6 container together. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
+
+Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
+
+The Worker reads the matching v2 clip-0.mav only when needed. The engine validates the idle pack and checksums, then samples the H.264 stream with the bundled FFmpeg executable into a PNG sheet. GET /portrait requires the linked bearer and the matching watch revision header. The Worker keeps the converted image in memory for up to five minutes. Watch refreshes can wake the container and incur usage. Device storage retains the last animation even if the Cloudflare object later expires.

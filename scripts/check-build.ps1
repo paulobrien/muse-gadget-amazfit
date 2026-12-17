@@ -1,8 +1,10 @@
 #requires -Version 7.2
+param([switch]$Personal)
+$suffix = if ($Personal) {'-personal'} else {''}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Get-Content -Raw -LiteralPath (Join-Path $root 'app.json') | ConvertFrom-Json
-$bundle = Get-Item -LiteralPath (Join-Path $root 'dist/Muse-Mic.zab') -ErrorAction SilentlyContinue
+$bundle = Get-Item -LiteralPath (Join-Path $root "dist/Muse-Mic$suffix.zab") -ErrorAction SilentlyContinue
 if (!$bundle) { throw 'Run npm run build first.' }
 
 function Read-ZeppManifest($archive, $name) {
@@ -51,6 +53,10 @@ try {
         foreach ($file in 'app.bin','page/index.bin','assets/icon.png','assets/signal.png') {
             if (!$watch.GetEntry($file).Length) { throw "Missing or empty $file" }
         }
+        foreach ($i in 0..29) {
+            if (!$watch.GetEntry("assets/muse/frame_$i.png").Length) { throw "Missing portrait frame $i" }
+        }
+        if (@($watch.Entries.FullName -match '^assets/muse/[lr].*\.png$').Count -ne 40) { throw 'Missing activity artwork' }
         if ($watch.Entries.FullName -match '\.(opus|wav|mp3)$') { throw 'Unexpected audio in package.' }
     } finally { $watch.Dispose() }
     $side = [IO.Compression.ZipArchive]::new($package.GetEntry('app-side.zip').Open(), 'Read')
@@ -65,7 +71,7 @@ try {
     } finally { $side.Dispose() }
 } finally { $package.Dispose() }
 
-$path = Join-Path $bundle.DirectoryName "Muse-Mic-$($source.app.version.name).zpk"
+$path = Join-Path $bundle.DirectoryName "Muse-Mic-$($source.app.version.name)$suffix.zpk"
 [IO.File]::WriteAllBytes($path, $bytes)
 "Verified $($bundle.Name) for all four Active 3 Premium variants."
 Get-FileHash -LiteralPath $path -Algorithm SHA256 | Format-List Path,Hash

@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import { createContext, SourceTextModule } from 'node:vm'
 import { digest } from '../voice/vault.js'
 
-async function setup() {
+async function setup(idle=false) {
   const timers = new Map()
-  const context = createContext({ crypto, TextEncoder, Response, URL,
+  const context = createContext({ crypto, TextEncoder, Response, URL, atob, btoa,
     setTimeout(fn, delay) { timers.set(delay,fn); return delay },
     clearTimeout(delay) { timers.delete(delay) }
   })
@@ -29,6 +29,7 @@ async function setup() {
       headers:{Authorization:'Bearer '+key},body:JSON.stringify(body)}))
     return res.json()
   }
+  if (idle) return {room,storage,key,post}
   const job = await post('turn',{audio:'input'})
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
@@ -59,4 +60,54 @@ test('the poll timeout leaves a slow answer available to the next request', asyn
   await room.job.pending
   assert.deepEqual(await get(),{audio:'output',ms:200})
   assert.deepEqual(await get(),{error:'Reply expired'})
+})
+
+
+test('avatar uses only the paired identity and refuses the wrong phone or revision', async () => {
+  const {room,storage,key,post} = await setup(true)
+  const source = '2'.repeat(64)
+  let reads = 0
+  room.invoke = async (_,args) => {
+    assert.equal(args.portrait,true)
+    return { key:source }
+  }
+  room.env = {PACKS:{get:async path => {
+    assert.equal(path,'v1/idle/v2/'+source+'/clip-0.mav')
+    reads++
+    return new Response('pack')
+  }}}
+  room.engine = async args => {
+    assert.equal(atob(args.idle),'pack')
+    assert.equal(args.key,source)
+    return {png:'iVBORw0KGgo='}
+  }
+  const get = id=>room.fetch(new Request('https://test/portrait',
+    {headers:{Authorization:'Bearer '+key,'X-Muse-Revision':id}}))
+  const {revision} = await post('avatar',{key:'not-used'})
+  assert.match(revision,/^[a-f0-9]{64}$/)
+  assert.equal((await get(source)).status,403)
+  assert.equal((await get(revision)).headers.get('content-type'),'image/png')
+  room.picture=null
+  assert.equal((await post('avatar',{revision})).revision,revision)
+  assert.equal(reads,1)
+  storage.set('phone',(await digest(key)).slice(0,12))
+  assert.equal((await get(revision)).status,403)
+  assert.equal((await post('avatar',{})).error,'Access denied')
+})
+
+test('pending outfit waits for a matching idle clip and never falls back to other packs', async () => {
+  const {room, post} = await setup(true)
+  const key = '4'.repeat(64)
+  room.invoke = async () => ({key})
+  let reads=0
+  room.env={PACKS:{get:async path=>{
+    assert.equal(path,'v1/idle/v2/'+key+'/clip-0.mav')
+    reads++
+    return null
+  }}}
+  assert.equal((await post('avatar',{})).revision,null)
+  assert.equal(reads,1)
+  room.lock=true
+  assert.equal((await post('avatar',{})).error,'Busy')
+  assert.equal(reads,1)
 })

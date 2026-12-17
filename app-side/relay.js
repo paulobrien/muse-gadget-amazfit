@@ -19,6 +19,13 @@ async function post(path, key, payload) {
 export async function relay(msg) {
   const storage = settings.settingsStorage
   let key = storage.getItem(KEY)
+  if (msg.op === 'avatar') {
+    if (key && !flight && !updating && (msg.slot===0 || msg.slot===1)) {
+      updating = true
+      refresh(key,msg).catch(()=>{}).finally(()=>{ updating=false })
+    }
+    return {}
+  }
   if (msg.op === 'start') {
     clear()
     if (!key) {
@@ -64,4 +71,38 @@ export async function relay(msg) {
     return {chunk,total:f.audio.length,ms:f.ms,at:msg.at,waitMs}
   }
   return {error:'Link lost'}
+}
+
+
+// The phone converts one sheet to its paired watch's native image format.
+// This runs separately from the audio requests. A missing update is harmless.
+let updating = false
+async function refresh(key,msg) {
+  const {revision} = await post('/avatar',key,{revision:msg.revision})
+  if (!/^[a-f0-9]{64}$/.test(revision) || revision===msg.revision || flight) return
+  const slot = msg.slot
+  const filePath = 'data://download/muse-sheet.png'
+  await new Promise((ok,fail)=>{
+    const task = network.downloader.downloadFile({
+      url:endpoint+'/portrait',filePath,timeout:45000,
+      headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision}
+    })
+    task.onSuccess = ev=>ev.statusCode===200 ? ok() : fail()
+    task.onFail = fail
+  })
+  const result = await image.convert({filePath,targetFilePath:'data://download/muse-'+slot+'.png'})
+  if (flight || settings.settingsStorage.getItem(KEY)!==key) return
+  const size = result.options.size
+  if (!(size>0 && size<=1600000)) return
+  const outbox = transferFile.getOutbox ? transferFile.getOutbox() : transferFile.outbox
+  const file = outbox.enqueueFile(result.targetFilePath,{type:'muse',slot,revision,size})
+  await new Promise(resolve=>{
+    const timer = setTimeout(resolve,180000)
+    file.on('change',ev=>{
+      if (ev.data.readyState==='transferred' || ev.data.readyState==='error') {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  })
 }

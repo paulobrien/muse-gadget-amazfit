@@ -1,0 +1,76 @@
+"""Read a pinned gadget identity and convert a single cached idle clip in memory."""
+from imageio_ffmpeg import get_ffmpeg_exe
+import base64
+import hashlib
+import re
+import struct
+import subprocess
+import zlib
+
+
+def source_key(response):
+    # Match avatar_clip_source_key in the ESP32 SDK, including its NUL separator.
+    if response.get('ok') is not True:
+        return None
+    identity = response.get('result') or {}
+    image = (identity.get('avatar') or {}).get('image') or {}
+    ms = identity.get('updated_ms')
+    if type(ms) not in (int, float) or not 0 <= ms < 2**53:
+        return None
+    for kind in ('light', 'dark'):
+        path = image.get(kind)
+        if (isinstance(path, str) and len(path) < 512 and path.isascii() and
+                path.startswith('/api/gadget/identity/avatar?') and path.isprintable()):
+            canonical = re.sub(r'&size=[0-9]{1,4}&format=webp$', '', path)
+            return hashlib.sha256((canonical+'\0'+str(int(ms))).encode()).hexdigest()
+    return None
+
+
+async def read_key(link):
+    reply = await link.request('GET', '/api/gadget/identity', headers=link._http_headers(),
+                               timeout=6, service='gadget')
+    if reply.get('ok'):
+        return source_key(reply.get('response') or {})
+    return None
+
+
+def idle(data, key):
+    # Accept only the independently cached 192px, 16 fps idle envelope.
+    def check(ok):
+        if not ok:
+            raise ValueError('Bad clip')
+    check(80 < len(data) <= 1048576 and data[:8] == b'MAVPK01\0')
+    check(struct.unpack_from('<IHHHHI',data,8) == (len(data),192,192,16,1,1))
+    check(data[28:60].hex() == key and zlib.crc32(data[:60]) == int.from_bytes(data[60:64],'little'))
+    check(zlib.crc32(data[64:]) == int.from_bytes(data[24:28],'little'))
+    kind, loop, count, length, crc = struct.unpack_from('<HHIII',data,64)
+    check(kind == 0 and loop == 1 and 12 <= count <= 160 and length == len(data)-80)
+    check(zlib.crc32(data[80:]) == crc)
+    pos = 80
+    stream = bytearray()
+    for _ in range(count):
+        check(pos+8 <= len(data))
+        size, crc = struct.unpack_from('<II',data,pos)
+        pos += 8
+        part = data[pos:pos+size]
+        check(6 <= size <= 32768 and len(part)==size and part.startswith(b'\0\0\0\1\x09'))
+        check(zlib.crc32(part) == crc)
+        stream.extend(part)
+        pos += size
+    check(pos == len(data))
+    return stream, count
+
+
+def sheet(data, key):
+    stream, count = idle(data, key)
+    step = min(4, count//12)
+    # Twelve 176px cells. The phone converts this one PNG for its paired target.
+    command = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
+               '-protocol_whitelist','pipe','-max_pixels','36864','-f','h264','-i','pipe:0',
+               '-an','-vf',f"select='not(mod(n,{step}))',scale=176:176,tile=3x4",
+               '-frames:v','1','-c:v','png','-pix_fmt','rgb24','-f','image2pipe','pipe:1']
+    raw = subprocess.run(command,input=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                         check=True,timeout=8).stdout
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n') or struct.unpack_from('>II',raw,16)!=(528,704):
+        raise ValueError('Invalid sheet')
+    return {'png':base64.b64encode(raw).decode('ascii')}

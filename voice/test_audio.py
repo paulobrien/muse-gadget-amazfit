@@ -83,7 +83,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     def test_control_stays_online_and_expires(self):
         import server
+        import threading
+        running = threading.Event()
         async def connected(stop):
+            running.set()
             await stop.wait()
         vm = dict(vm_id='chosen', vm_auth_token='test')
         with patch('server.LinkSession.run',side_effect=connected) as run, \
@@ -96,6 +99,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(server.register(self.d,vm),{'status':'registered'})
                 self.assertIs(server._current,active)
                 self.assertEqual(server.register(dict(self.d,node_id='other'),vm),{'error':'Busy'})
+                self.assertTrue(running.wait(2))
                 run.assert_awaited_once()
             finally:
                 server._current.until = 0
