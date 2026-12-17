@@ -144,3 +144,84 @@ test('old binary metadata restores offline and obtains a matching palette withou
   assert.equal(shown.length,1)
   close()
 })
+
+function inboxHarness() {
+  const labels=[],requests=[],files=new Map(),timers=new Map(),events={},shown=[]
+  let next,receive,displayError,metadata
+  const close=watchPortrait({
+    idle:()=>true,now:()=>0,status:v=>labels.push(v),
+    read:()=>metadata,write:(_,v)=>{metadata=v},size:path=>files.get(path),
+    display:(path,edge)=>{if(displayError) return displayError;shown.push([path,edge]);return true},
+    listen:fn=>{receive=fn},unlisten:()=>{},next:()=>{const f=next;next=null;return f},
+    every:(fn,ms)=>{timers.set(ms,fn);return ms},cancel:ms=>timers.delete(ms),
+    request:async msg=>requests.push(msg)
+  })
+  return {files,labels,requests,timers,events,shown,close,
+    saved:()=>JSON.parse(metadata),
+    fail:label=>{displayError=label},
+    send:(slot,extra={})=>{
+      next={params:{type:'muse',slot,edge:'224',revision:(Number(slot)?'a':'b').repeat(64)},
+        readyState:'transferred',filePath:'data://download/muse-'+slot+'.png',
+        fileSize:1204224,on:(name,fn)=>{events[name]=fn},...extra}
+      receive()
+    }}
+}
+
+test('a complete inbox event can precede a readable sheet, with numeric strings and split paths',()=>{
+  const t=inboxHarness()
+  t.send('0',{readyState:'transferring',fileSize:0,filePath:'data://download/zepp.1/',fileName:'muse-0.png'})
+  t.events.progress({data:{fileSize:1204224,loadedSize:100}})
+  t.events.change({data:{readyState:'transferred'}})
+  assert.equal(t.labels.at(-1),'Checking file')
+  t.timers.get(5000)()
+  assert.equal(t.requests.length,0)
+  t.files.set('download/zepp.1/muse-0.png',100)
+  t.timers.get(500)()
+  assert.equal(t.shown.length,0)
+  t.files.set('download/zepp.1/muse-0.png','1204224')
+  t.timers.get(500)()
+  t.events.change({data:{readyState:'transferred'}})
+  assert.deepEqual(t.shown,[['data://download/zepp.1/muse-0.png',224]])
+  assert.equal(t.saved().slot,0)
+  assert.equal(t.labels.at(-1),'Avatar updated')
+  assert.equal(t.timers.has(500),false)
+  t.close()
+})
+
+test('a missing or incomplete update times out locally without replacing the previous slot',()=>{
+  for (const [attrs,size,error] of [
+    [{},0,'File not found'],
+    [{},1024,'Size 1/1176K'],
+    [{fileSize:0},1204224,'No file size'],
+    [{filePath:'data://../muse-1.png'},1204224,'Avatar path error']
+  ]) {
+    const t=inboxHarness()
+    t.files.set('download/muse-0.png',1204224)
+    t.send(0)
+    t.files.set('download/muse-1.png',size)
+    t.send(1,attrs)
+    for(let i=0;i<8;i++) t.timers.get(500)()
+    assert.equal(t.timers.has(500),false)
+    assert.equal(t.labels.at(-1),error)
+    assert.equal(t.saved().slot,0)
+    assert.equal(t.shown.length,1)
+    t.close()
+  }
+})
+
+test('close cancels local retries and dimension errors are visible',()=>{
+  const t=inboxHarness()
+  t.send(0)
+  const retry=t.timers.get(500)
+  t.close()
+  assert.equal(t.timers.size,0)
+  t.files.set('download/muse-0.png',1204224)
+  retry()
+  assert.equal(t.shown.length,0)
+  const other=inboxHarness()
+  other.files.set('download/muse-0.png',1204224)
+  other.fail('Image 528x704')
+  other.send(0)
+  assert.equal(other.labels.at(-1),'Image 528x704')
+  other.close()
+})

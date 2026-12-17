@@ -86,8 +86,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       setImmediate(()=>{
         parcel=file
         inbox.emit('NEWFILE')
-        files.set(filePath.slice(7),new ArrayBuffer(512))
         file.emit('change',{data:{readyState:'transferred'}})
+        // The firmware announces completion before statSync sees the file.
+        setTimeout(()=>files.set(filePath.slice(7),new ArrayBuffer(512)),15)
       })
       return file
     }})},
