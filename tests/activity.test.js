@@ -78,7 +78,7 @@ test('stale length and ignored nonzero file offsets cannot replay opening silenc
   }
   assert.equal(state,'stop')
   assert.deepEqual(inspectRecording(io,data.length,live),
-    {audio:5000,active:2000,match:true,live:4000,liveActive:2000,toc:104})
+    {audio:5000,active:2000,match:true,live:4000,liveActive:2000,toc:104,mode:'Prefix',visible:0})
   data[9]^=128
   assert.equal(inspectRecording(io,data.length,live).match,false)
 })
@@ -114,4 +114,75 @@ test('large files switch to a checked overlap, wrong offset or changed bytes fai
     }
     assert.equal(state,ignore ? 'Stop • file changed' : 'stop')
   }
+})
+
+// The Active 3 Premium reported Opus TOC 88 (three 20 ms SILK flags),
+// 9.4s saved, 4.5s activity and just 0.1s readable during a 9.9s take.
+function recorded88() {
+  const data=micData(157,0,0,110)
+  for(let i=0;i<157;i++) {
+    data[i*110+8]=88
+    data[i*110+9]=i>=10 && i<85 ? 224 : 0
+  }
+  return data
+}
+
+test('Opus 88 live capture works with a 4096-byte limit, stale stat and exact length readers',()=>{
+  const data=recorded88()
+  for(const policy of ['limited','exact','locked','stale','snapshot']) {
+    let size=0, status, now, largest=0
+    const io={
+      size:()=>policy==='limited' ? 0 : size,
+      peekRecording:(pos,n)=>{
+        largest=Math.max(largest,n)
+        if(n>4096 || (policy==='exact' && pos+n>size) ||
+           (policy==='locked' && size>220) || (policy==='snapshot' && pos>0)) throw Error('Live read failed')
+        const end=policy==='stale' ? Math.min(size,220) : size
+        return data.slice(pos,Math.min(pos+n,end))
+      },
+      read:()=>data.slice(0,size)
+    }
+    const stats={}, scan=activityReader(io,0,stats)
+    for(now=200;now<=9800;now+=200) {
+      size=110*Math.max(0,Math.floor((now-660)/60))
+      status=scan(now)
+      if(status==='stop') break
+    }
+    assert.ok(largest<=4096)
+    assert.equal(status,'stop',policy)
+    assert.equal(stats.active,4500)
+    assert.ok(now>=7300 && now<=8000,policy+' '+now)
+    size=data.length
+    assert.equal(inspectRecording(io,size,stats).match,true)
+  }
+})
+
+test('a stalled snapshot or a changed prefix must never count as quiet',()=>{
+  const data=recorded88()
+  const io={size:()=>data.length,peekRecording:()=>{throw Error()},read:()=>data.slice(0,220)}
+  const stats={}, scan=activityReader(io,0,stats)
+  for(let t=200;t<9900;t+=200) assert.notEqual(scan(t),'stop')
+  assert.equal(stats.audio,undefined)
+  io.size=()=>220
+  scan(11000)
+  assert.equal(stats.audio,120)
+  data[9]=128
+  io.size=()=>data.length
+  io.read=()=>data
+  assert.equal(scan(12000),'Stop • file changed')
+})
+
+test('an ignored seek at the 4 KiB boundary can recover from a verified snapshot',()=>{
+  const data=recorded88(), stats={}
+  let size=0,status
+  const scan=activityReader({size:()=>size,
+    peekRecording:(_,n)=>data.slice(0,Math.min(size,n)),read:()=>data.slice(0,size)},0,stats)
+  for(let t=200;t<=8000;t+=200){
+    size=Math.max(0,Math.floor((t-660)/60))*110
+    status=scan(t)
+    if(status==='stop') break
+  }
+  assert.equal(status,'stop')
+  assert.equal(stats.mode,'File')
+  assert.equal(stats.active,4500)
 })

@@ -809,3 +809,25 @@ test('empty, failed and unavailable live files remain manual until stop, no diag
     d.app.close()
   }
 })
+
+test('Test mic reports stop-time lag after a frozen 120 ms live prefix',()=>{
+  const d=rig()
+  const file=new Uint8Array(157*110)
+  for(let n=0;n<157;n++) file.set([0,0,0,102,0,0,0,n,88,n>=10 && n<85 ? 224 : 0],n*110)
+  d.peekRecording=(at,n)=>file.slice(at,Math.min(220,at+n))
+  d.read=()=>file.slice(0,d.file)
+  d.start()
+  d.advance(9900)
+  assert.equal(d.rec.stops,0)
+  d.app.main()
+  d.file=file.length
+  d.rec.emit('STOP')
+  d.advance(200)
+  assert.equal(d.state.phase,'ready')
+  assert.equal(d.state.micInfo,'Stalled • 9.8s lag')
+  assert.deepEqual(d.state.micCheck,{audio:9420,active:4500,live:120,liveActive:0,
+    toc:88,match:true,mode:'Range',visible:0})
+  d.app.remove()
+  assert.equal(d.state.micCheck,null)
+  d.app.close()
+})
