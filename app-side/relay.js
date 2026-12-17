@@ -68,7 +68,9 @@ export async function relay(msg) {
     let waitMs = 0
     if (!f.audio) {
       const start = Date.now()
-      const result = await post('/result',key,{id:f.job,part:f.part})
+      // Only count the time the watch actually waits, excluding overlapped work.
+      const result = await (f.next || post('/result',key,{id:f.job,part:f.part}))
+      f.next=null
       waitMs = Date.now()-start
       if (f!==flight) return {error:'Cancelled'}
       if (result.waiting) return {waiting:true}
@@ -78,6 +80,12 @@ export async function relay(msg) {
       f.audio = result.audio
       f.ms = result.ms
       f.relayMs = result.relayMs
+      // Keep one clip ahead while the current one crosses Bluetooth. The
+      // relay consumes each numbered part once, so reuse this exact promise.
+      if (f.more && f.stream) {
+        f.next=post('/result',key,{id:f.job,part:f.part+1})
+          .catch(()=>({error:'Phone offline'}))
+      }
     }
     const chunk = f.audio.slice(f.offset,f.offset+2600)
     f.offset += chunk.length
