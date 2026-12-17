@@ -106,6 +106,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       if (url.endsWith('/turn')) {
         ms += 700
         assert.equal(JSON.parse(body).stream,true)
+        assert.equal(JSON.parse(body).continuous,true)
         turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
@@ -174,6 +175,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         return length
       },
       closeSync() { closed++ },
+      readdirSync:()=>files.has('muse-voice-65.opus') ? [...files.keys()] : [],
       statSync: ({path}) => files.has(path) ? { size: files.get(path).byteLength } : undefined,
       readFileSync: ({path,options}) => {
         if (path==='muse-outfit.json') assert.equal(options.encoding,'utf8')
@@ -423,6 +425,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Play reply')
     assert.equal(plays,completePlays+2)
     assert.equal(sends,completeSends)
+    files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)
     check()

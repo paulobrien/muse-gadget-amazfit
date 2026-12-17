@@ -29,7 +29,7 @@ async function setup(idle=false) {
       headers:{Authorization:'Bearer '+key},body:JSON.stringify(body)}))
     return res.json()
   }
-  if (idle) return {room,storage,key,post,readTurn:worker.namespace.readTurn}
+  if (idle) return {room,timers,storage,key,post,readTurn:worker.namespace.readTurn}
   const job = await post('turn',{audio:'input'})
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
@@ -219,4 +219,47 @@ test('a cancelled stream drops pending audio and does not admit a second call du
   await pending
   assert.equal(room.lock,false)
   assert.equal((await post('result',{...job,part:0})).error,'Reply expired')
+})
+
+test('continuous replies drain in order beyond a minute and renew their delivery timer',async()=>{
+  const {room,timers,post}=await setup(true)
+  room.invoke=async (_,args,emit)=>{
+    assert.equal(args.continuous,true)
+    for(let part=0;part<20;part++) emit({part,ms:3800,audio:'a'.repeat(13500)})
+    return {part:20,ms:800,audio:'tail'}
+  }
+  const job=await post('turn',{audio:'test',stream:true,continuous:true})
+  await room.job.pending
+  const previous=timers.get(45000)
+  for(let part=0;part<20;part++){
+    const clip=await post('result',{...job,part})
+    assert.equal(clip.part,part)
+    assert.equal(room.job.queued,13500*(19-part))
+  }
+  assert.notEqual(timers.get(45000),previous)
+  const last=await post('result',{...job,part:20})
+  assert.equal(last.audio,'tail')
+  assert.equal(last.more,false)
+  assert.equal(room.job,null)
+  assert.ok(!timers.has(45000))
+})
+
+test('worker bounds the unsent backlog, not the cumulative length of a healthy stream',async()=>{
+  const {room,post}=await setup(true)
+  room.invoke=async (_,args,emit)=>{
+    for(let part=0;part<45;part++) emit({part,ms:3800,audio:'x'.repeat(13500)})
+  }
+  const job=await post('turn',{audio:'test',stream:true,continuous:true})
+  await room.job.pending
+  assert.deepEqual(await post('result',{...job,part:0}),{error:'Watch too slow'})
+})
+
+test('the stream parser accepts many small records but rejects oversized records',async()=>{
+  const {readTurn}=await setup(true)
+  const stream=text=>new Response(text,{headers:{'content-type':'application/x-ndjson'}})
+  const clip=JSON.stringify({clip:{audio:'a'.repeat(14000)}})+'\n'
+  let n=0
+  await readTurn(stream(clip.repeat(22)+'{"final":{"done":true}}\n'),()=>n++)
+  assert.equal(n,22)
+  await assert.rejects(readTurn(stream('X'.repeat(181000)),()=>{}),/Oversize/)
 })

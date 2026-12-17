@@ -43,6 +43,34 @@ class Streaming(unittest.TestCase):
                 conn.close()
                 thread.join(3)
 
+    def test_long_turn_releases_pcm_and_preserves_the_tail(self):
+        parts = []
+        clips = server.ContinuousSegments(parts.append)
+        reply = server.Reply(clips)
+        block = b'\x10\x19' * 24000
+        for _ in range(77):
+            reply.write(block)
+            self.assertLess(len(reply.audio), 4400*48)
+        reply.write(b'\x05\x32' * 4800)
+        parts.append(clips.take(reply.audio, len(reply.audio)))
+        self.assertEqual(sum(part['ms'] for part in parts), 77200)
+        self.assertEqual(reply.received, 77200*48)
+        self.assertLess(len(parts), 23)
+        self.assertEqual([p['part'] for p in parts], list(range(len(parts))))
+        self.assertEqual(reply.audio[-960:], b'\x05\x32' * 480)
+        self.assertTrue(all(server.decode(base64.b64decode(p['audio'])) for p in parts))
+
+    def test_quiet_join_removes_only_silence(self):
+        clips = server.ContinuousSegments(lambda part: parts.append(part))
+        parts = []
+        tone = b'\x40\x10' * 24
+        audio = bytearray(tone*3500 + bytes(180*48) + tone*900)
+        clips.push(audio)
+        self.assertEqual(len(parts),1)
+        self.assertTrue(3540 <= parts[0]['ms'] <= 3600)
+        self.assertEqual(audio[-900*48:], tone*900)
+        self.assertEqual(parts[0]['ms'] + len(audio)//48, 4540)
+
     def test_silence_cuts_and_limit(self):
         parts=[]
         clips=server.Segments(parts.append)

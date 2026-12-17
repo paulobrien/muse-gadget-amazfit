@@ -1,6 +1,6 @@
-import { VOICE_FILE, MAX_PARTS, partFile } from '../lib/voice'
+import { VOICE_FILE, partFile } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
-import { openSync, readSync, closeSync, O_RDONLY, renameSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
+import { openSync, readSync, closeSync, O_RDONLY, renameSync, readdirSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
@@ -25,7 +25,18 @@ function erase() {
   const original = eraseFile(FILE)
   const reply = eraseFile(VOICE_FILE)
   let cleaned=true
-  for (let i=0;i<MAX_PARTS;i++) if (!eraseFile(partFile(i))) cleaned=false
+  // Sweep only our reply files, including any left over from a closed page.
+  let names
+  try { names=readdirSync({path:'.'}) } catch (_) {}
+  const parts=Array.isArray(names) ? names.filter(name=>/^muse-voice-[0-9]+\.opus$/.test(name)) : []
+  if (parts.length) {
+    for (const path of parts) if (!eraseFile(path)) cleaned=false
+  } else if (size(partFile(0))>0 || !Array.isArray(names)) {
+    // Some firmware cannot list the data root. Files are written in order.
+    let count=0
+    while (size(partFile(count))>0) count++
+    for (let i=Math.max(9,count)-1;i>=0;i--) if (!eraseFile(partFile(i))) cleaned=false
+  }
   return eraseFile(RETURN_FILE) && original && reply && cleaned
 }
 

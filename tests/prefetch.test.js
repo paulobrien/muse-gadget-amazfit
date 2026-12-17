@@ -59,7 +59,7 @@ async function simulate({durations=[2100,2400,2150,950],latency=700,packet=550,c
     error=message
     if (clip) ready(clip)
   },ready)
-  for(let i=0;i<150;i++) {
+  for(let i=0;i<2000;i++) {
     await new Promise(resolve=>setImmediate(resolve))
     if (!pending.size) break
     const [id,event]=Array.from(pending).sort((a,b)=>a[1].at-b[1].at)[0]
@@ -102,4 +102,12 @@ test('a waiting prefetch retries the same part and cancellation discards the que
   assert.ok(cancelled.cancelled)
   assert.equal(cancelled.saved.length,1)
   assert.equal(cancelled.playback.length,0)
+})
+
+test('a slow watch can receive more than 260 seconds of continuous ordered audio',async()=>{
+  const durations=[...Array(80).fill(3800),1200]
+  const run=await simulate({durations,packet:620})
+  assert.deepEqual(run.playback.map(p=>p.ms),durations)
+  assert.equal(run.fetched.length,durations.length)
+  assert.ok(run.saved.at(-1)>260000)
 })

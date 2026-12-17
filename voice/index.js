@@ -51,16 +51,15 @@ export async function readTurn(response,onClip) {
   if (!onClip || !response.headers.get('content-type')?.startsWith('application/x-ndjson'))
     return response.json()
   const reader=response.body.getReader(), decoder=new TextDecoder()
-  let buffer='', length=0, final
+  let buffer='', final
   try {
     for (;;) {
       const {done,value}=await reader.read()
       if (done) break
-      length+=value.byteLength
-      if (length>180000) throw Error('Oversize reply')
       buffer+=decoder.decode(value,{stream:true})
       let end
       while ((end=buffer.indexOf('\n'))>=0) {
+        if (end>180000) throw Error('Oversize reply part')
         const item=JSON.parse(buffer.slice(0,end))
         buffer=buffer.slice(end+1)
         if (final) throw Error('Trailing reply')
@@ -68,6 +67,7 @@ export async function readTurn(response,onClip) {
         else if (item.final) final=item.final
         else throw Error('Invalid reply')
       }
+      if (buffer.length>180000) throw Error('Oversize reply part')
     }
     if (buffer || !final) throw Error('Truncated reply')
     return final
@@ -94,7 +94,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 15) {
+          if ((await this.engine({health:true})).version !== 16) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -177,6 +177,8 @@ export class Room extends DurableObject {
       if (body.cancel===true && job.stream) {
         this.job=null
         job.clips.length=0
+        clearTimeout(job.expiry)
+        if (job.abort) job.abort()
         if (job.wake) job.wake()
         return send({cancelled:true})
       }
@@ -195,16 +197,24 @@ export class Room extends DurableObject {
       }
       if (job.clips.length && !job.result?.error) {
         job.next++
-        return send(job.clips.shift())
+        const part=job.clips.shift()
+        if (job.continuous) {
+          job.queued-=part.audio.length
+          if (job.result) this.expire(job)
+          else job.expires=Date.now()+150000
+        }
+        return send(part)
       }
       this.job = null
+      clearTimeout(job.expiry)
       return send(job.result)
     }
     if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
     if (typeof body.audio !== 'string' || !body.audio || body.audio.length > maxQuestion) return send({error:'Clip size'})
     this.lock = true
     const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
-      stream:body.stream===true, clips:[], next:0}
+      stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
+      clips:[], queued:0, next:0}
     if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
     job.pending = this.run(job,current,body.audio)
     this.ctx.waitUntil(job.pending)
@@ -238,56 +248,87 @@ export class Room extends DurableObject {
     return id
   }
 
-  async engine(payload,onClip) {
-    const request = new Request('http://voice/turn',{method:'POST',body:JSON.stringify(payload),
-      headers:{'content-type':'application/json'},signal:AbortSignal.timeout(115000)})
-    const response = await getContainer(this.env.ENGINE,'watch').fetch(request)
-    if (!response.ok) throw Error('Engine failed')
-    return readTurn(response,onClip)
+  async engine(payload,onClip,job) {
+    const controller=new AbortController()
+    const abort=()=>controller.abort()
+    let timer=setTimeout(abort,115000)
+    if (job) {
+      job.abort=abort
+      if (job!==this.job) abort()
+    }
+    try {
+      const request = new Request('http://voice/turn',{method:'POST',body:JSON.stringify(payload),
+        headers:{'content-type':'application/json'},signal:controller.signal})
+      const response = await getContainer(this.env.ENGINE,'watch').fetch(request)
+      if (!response.ok) throw Error('Engine failed')
+      return await readTurn(response,onClip && (part=>{
+        if (payload.continuous) {
+          clearTimeout(timer)
+          timer=setTimeout(abort,45000)
+        }
+        onClip(part)
+      }))
+    } catch (error) {
+      abort()
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
-  async invoke(current,args,onClip) {
+  async invoke(current,args,onClip,job) {
     const device = await vault(this.env.VAULT,null,current)
-    let result = await this.engine({...args,device},onClip)
+    let result = await this.engine({...args,device},onClip,job)
     if (result.rotate) {
       Object.assign(device,result.rotate)
       await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
-      result = await this.engine({...args,device},onClip)
+      result = await this.engine({...args,device},onClip,job)
     }
     return result
+  }
+
+  expire(job) {
+    // A slow Bluetooth transfer only needs to make progress, not finish in this window.
+    const ttl=job.continuous ? 45000 : 25000
+    clearTimeout(job.expiry)
+    job.expires=Date.now()+ttl
+    job.expiry=setTimeout(()=>{ if (this.job === job) this.job = null },ttl)
   }
 
   async run(job,current,audio) {
     try {
       let count=0, ms=0, encoded=0, firstClipMs
       const check=part=>{
+        if (part.part!==count || typeof part.audio!=='string' || !part.audio ||
+            part.audio.length>131072 || !(part.ms>0 && part.ms<=16000)) throw Error('Invalid voice clip')
         ms+=part.ms
         encoded+=part.audio.length
-        if (part.part!==count || count>=9 || typeof part.audio!=='string' || !part.audio ||
-            !(part.ms>0) || ms>16000 || encoded>131104) throw Error('Invalid voice clip')
+        if (!job.continuous && (count>=9 || ms>16000 || encoded>131104)) throw Error('Invalid voice clip')
       }
       const onClip=part=>{
         check(part)
         if (!count) firstClipMs=Date.now()-job.startedAt
-        if (job!==this.job) return
+        if (job!==this.job || job.expires<=Date.now()) throw Error('Cancelled')
+        job.queued+=part.audio.length
+        if (job.queued>512*1024) throw Error('Backlog full')
         job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true})
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
-      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream},job.stream ? onClip : null)
+      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous},job.stream ? onClip : null,job)
       if (count && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?
         {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
-    } catch {
+    } catch (error) {
       this.last = {status:'Relay failed'}
-      job.result = {error:'Relay failed'}
+      job.result = {error:error.message==='Backlog full' ? 'Watch too slow' : 'Reply interrupted'}
     } finally {
       this.lock = false
       if (job.wake) job.wake()
-      job.expires = Date.now()+25000
-      setTimeout(()=>{ if (this.job === job) this.job = null },25000)
+      job.abort=null
+      if (this.job===job) this.expire(job)
     }
   }
 }

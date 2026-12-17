@@ -48,6 +48,31 @@ class Segments:
             self.emit(self.take(audio, end))
 
 
+class ContinuousSegments(Segments):
+    """Keep only the unsent tail. Choose a quiet join on a 20 ms Opus boundary."""
+    def push(self, audio):
+        frame = 960
+        while len(audio) >= 4400*48:
+            # Score 60 ms around each candidate. A single zero crossing isn't
+            # evidence of a pause. Prefer a cut near 3.8 seconds for even pacing.
+            energy = {i: pcm_rms(audio[i*frame:(i+1)*frame]) for i in range(157,214)}
+            def score(i):
+                return (max(energy[j] for j in range(i-1,i+2)), abs(i-190))
+            pauses = [i for i in range(160,211)
+                      if max(energy[j] for j in range(i-3,i+3)) <= 45]
+            if pauses:
+                centre = min(pauses, key=lambda i: abs(i-190))
+                # Leave 40 ms of quiet on each side and let player setup
+                # occupy the middle 40 ms. Never shorten voiced material.
+                cut, resume = (centre-1)*frame, (centre+1)*frame
+            else:
+                cut = resume = min(range(160,211), key=score)*frame
+            part = self.take(audio, cut)
+            del audio[:resume]
+            self.offset = 0
+            self.emit(part)
+
+
 class Reply:
     # This is a memory sink, not a speaker. Report zero pending samples so
     # the SDK can drain received audio without a second real-time playback.
@@ -56,6 +81,9 @@ class Reply:
 
     def __init__(self, segments=None):
         self.segments = segments
+        self.continuous = isinstance(segments, ContinuousSegments)
+        self.started = time.monotonic()
+        self.received = 0
         self.audio = bytearray()
         self.call = None
         self.eof = self.working = self.settled = self.completed = False
@@ -105,10 +133,14 @@ class Reply:
             if self.first is None:
                 self.first = self.last
             self.update_timeout()
-        self.audio.extend(data[:LIMIT-len(self.audio)])
+            if self.continuous and self.call is not None:
+                # Renew only on audible output. Silence still trips the SDK's idle guard.
+                self.call.overall_timeout = max(self.call.overall_timeout, self.last-self.started+35)
+        self.received += len(data)
+        self.audio.extend(data if self.continuous else data[:LIMIT-len(self.audio)])
         if self.segments:
             self.segments.push(self.audio)
-        if len(self.audio) == LIMIT:
+        if not self.continuous and len(self.audio) == LIMIT:
             raise Full()
         return 0
 
@@ -212,10 +244,14 @@ def register(device, vm, metrics=None):
     return current.result
 
 
-async def voice_turn(link, node, pcm, metrics, speed=1, emit=None):
+async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False):
     """One admission and explicit end-call per recording, even on a warm link."""
     started = time.monotonic()
-    segments = Segments(emit) if emit else None
+    def publish(part):
+        if continuous and _current is not None and _current.owner[0] == node:
+            _current.until = time.monotonic() + 75
+        emit(part)
+    segments = (ContinuousSegments if continuous else Segments)(publish) if emit else None
     reply = Reply(segments)
     deadline = 35 + max(0, len(pcm) / 48000 - 10)
     call = MeasuredCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
@@ -229,11 +265,11 @@ async def voice_turn(link, node, pcm, metrics, speed=1, emit=None):
         else:
             await call.run(source, reply, realtime_input=True)
     except Full:
-        pass
+        metrics["limited"] = True
     finally:
         reply.call = None
         finished = time.monotonic()
-        metrics.update(speed=speed, clipMs=round(len(pcm)/48), voiceMs=elapsed(started, finished),
+        metrics.update(replyMs=reply.received//48, speed=speed, clipMs=round(len(pcm)/48), voiceMs=elapsed(started, finished),
                        sentFrames=call.sent, inputFrames=call.expected, endAck=call.end_call_acknowledged,
                        drained=not call.media_drain_incomplete)
         if call.first_send is not None:
@@ -249,6 +285,8 @@ async def voice_turn(link, node, pcm, metrics, speed=1, emit=None):
             metrics['cleanupMs'] = elapsed(call.cleanup, finished)
     if speed != 1 and (call.sent != call.expected or not reply.eof or not call.end_call_acknowledged):
         raise ConnectionError('Incomplete voice turn')
+    if continuous and (call.reason == 'overall_timeout' or call.media_drain_incomplete):
+        return {'error': 'Reply interrupted'}
     if not reply.audio:
         return {'error': 'No voice reply'}
     encoding = time.monotonic()
@@ -261,7 +299,7 @@ async def voice_turn(link, node, pcm, metrics, speed=1, emit=None):
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1, emit=None):
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -273,12 +311,12 @@ async def exchange(device, vm, pcm, metrics, speed=1, emit=None):
 
     control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -314,7 +352,7 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             return {'status': 'ready'}
         metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        return await voice_turn(link, node, pcm, metrics, speed, emit)
+        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -349,13 +387,13 @@ def failure_code(exc):
 def turn(payload, emit=None):
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
-        clips = Segments(emit)
-        pcm = b'\0' * (48000 * 3)
+        clips = ContinuousSegments(emit)
+        pcm = bytearray(48000 * 6)
         clips.push(pcm)
         time.sleep(0.5)
         return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':15}
+        return {'version':16}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
@@ -399,7 +437,8 @@ def turn(payload, emit=None):
         speed = payload.get('inputSpeed', 1) if pcm is not None else 1
         if type(speed) is not int or speed not in INPUT_SPEEDS:
             return {'error': 'Invalid input speed'}
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit))
+        continuous = emit is not None and payload.get('continuous') is True
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:

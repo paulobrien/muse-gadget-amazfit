@@ -5,6 +5,11 @@ const KEY = 'voice-v1'
 let flight
 let expiry
 
+function renew() {
+  if (expiry) clearTimeout(expiry)
+  expiry=setTimeout(clear,260000)
+}
+
 function clear() {
   if (expiry) clearTimeout(expiry)
   expiry = flight = null
@@ -43,8 +48,8 @@ export async function relay(msg) {
     const check = await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true}
-    expiry = setTimeout(clear,260000)
+    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true}
+    renew()
     return {ready:true}
   }
   const f = flight
@@ -54,12 +59,13 @@ export async function relay(msg) {
     if (f.job && f.stream) post('/result',key,{id:f.job,cancel:true}).catch(()=>{})
     return {}
   }
+  if (f.continuous) renew()
   if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= 2800) {
     f.audio += msg.chunk
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio,stream:f.stream})
+    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous})
     f.audio = ''
     f.job = result.id
     return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
