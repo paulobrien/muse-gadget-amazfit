@@ -34,7 +34,7 @@ The pairing helper verifies the selected VM before saving. To check the authenti
 .local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{}))"
 ```
 
-Expect `registered` to be true and `status` to be `ready`. This confirms a Muse server acknowledgement. Phone UI visibility is a separate check. The relay keeps a distinct registration connection for up to 75 seconds after a request. It advertises no executable commands. It does not maintain a permanent online presence. Subsequent watch questions renew registration.
+Expect `registered` to be true and `status` to be `ready`. This confirms a Muse server acknowledgement. During the successful watch test, the phone app did not list Muse Mic despite the server acknowledgement. The cause is unresolved. A missing list entry alone is insufficient reason to repeat pairing. The relay keeps a distinct registration connection for up to 75 seconds after a request. It advertises no executable commands. It does not maintain a permanent online presence. Subsequent watch questions renew registration.
 
 Use a trusted environment for community-device pairing. In Muse open **Settings → Devices → Developer mode → Allow community devices**. Tap **+**, select the new device, confirm it and choose **Already online** if prompted. The window lasts ten minutes. The setup process verifies the leased VM and sends the new node ID, device tokens, VM ID and approved host settings to the relay. The SDK token stays in the setup process. The relay rejects attempts to overwrite an existing identity. Revoke an unwanted device in Muse. A revoked pairing needs deliberate vault removal before pairing again.
 
@@ -42,5 +42,5 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 
 - Verify the public health response, rejection of unauthorised requests, phone challenge and authenticated container test. The container test rejects malformed synthetic input before looking up a VM.
 - The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
-- The live synthetic test returned 3960 ms of Opus audio. Confirm actual watch playback separately. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
-- Cold starts, real-time playback into the call and Muse's silence detection add latency. The prototype intentionally caps the response and does not keep a call open between questions.
+- The live synthetic test returned 3960 ms of Opus audio. The separate hardware test confirmed playback on the Active 3 Premium, with the relay reporting `reply`. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
+- The SDK sends the recorded question at speaking speed. The relay buffers the reply until the call finishes, with a seven-second inactivity timeout. The phone polls for the result every 1.2 seconds. A cold container may add time. No per-stage timings were captured in this test. The prototype intentionally caps the response and does not keep a call open between questions.

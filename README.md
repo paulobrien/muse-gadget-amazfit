@@ -1,6 +1,6 @@
 # Muse Mic for Amazfit Active 3 Premium
 
-Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. The paired relay returned voice audio in a synthetic test. On-watch playback is a separate check.
+Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
 
 ## Install and test
 
