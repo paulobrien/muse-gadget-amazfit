@@ -364,6 +364,18 @@ test('only capable clients receive 10 kbps and the phone cannot request 8 kbps',
   }
 })
 
+test('recording telemetry ignores invalid or incomplete fields',async t=>{
+  const {room}=await withSql(t)
+  const db=room.metrics()
+  for(const fields of [{recordKbps:'secret'},{recordKbps:Infinity},{recordKbps:0},
+      {uploadBytes:-1},{uploadBytes:100},{uploadBytes:5.5},{questionBytes:300000}]) {
+    const n=db.record({result:{audio:true}},{})
+    db.attach(n,{totalMs:2000,startMs:30,recordKbps:14,questionBytes:100,uploadBytes:75,...fields},0)
+    const row=db.list().turns[0]
+    for(const key of ['recordKbps','questionBytes','uploadBytes']) assert.equal(row[key],undefined)
+  }
+})
+
 async function withSql(t) {
   const {DatabaseSync}=await import('node:sqlite')
   const db=new DatabaseSync(':memory:')
@@ -387,7 +399,7 @@ test('SQL history survives a room restart, keeps only timing fields and matches 
       maxWriteMs:'private',maxHoldMs:-1,responses:2,maxEmitMs:19, unknown:'private'}})
   const job=await post('turn',{audio:'private-question'})
   await room.job.pending
-  const record={...job,totalMs:1700,startMs:60,up:3.53,down:4.13,uploadMs:900,firstDataMs:1500,audio:'private'}
+  const record={...job,recordKbps:13.6,questionBytes:16500,uploadBytes:15450,totalMs:1700,startMs:60,up:3.53,down:4.13,uploadMs:900,firstDataMs:1500,audio:'private'}
   assert.equal((await post('timing',record)).error,'Access denied')
   await post('result',job)
   assert.equal((await post('timing',{...record,id:'different'})).error,'Access denied')
@@ -402,6 +414,9 @@ test('SQL history survives a room restart, keeps only timing fields and matches 
   assert.equal(row.clipMs,1234)
   assert.equal(row.startMs,60)
   assert.equal(row.down,4.13)
+  assert.equal(row.recordKbps,13.6)
+  assert.equal(row.questionBytes,16500)
+  assert.equal(row.uploadBytes,15450)
   assert.equal(row.controlReused,true)
   assert.equal(row.lookupMs,undefined)
   assert.equal(row.setupMs,undefined)

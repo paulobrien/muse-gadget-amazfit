@@ -1,5 +1,15 @@
 # Progressive voice on Zepp OS
 
+## 0.4.28 question uploads
+
+After Stop the existing scan counts payload bytes and packet durations across the full recording, before trimming. For supported single-frame mono SILK and hybrid Opus, both ends negotiate lean=1 over the binary bridge. The watch sends each retained packet as one length byte plus the original encoded payload. Lengths above 255 use a zero marker and two big-endian bytes. The phone restores the four-byte length and inserts zeros for the four-byte final range skipped by the relay decoder. This format applies only to questions. Local recordings, phone echo tests and replies retain their original records.
+
+The reader sends blocks of up to 3456 bytes, with reads of at most 4096 bytes for recordings outside the small-file buffer. Length and final byte count are checked before the phone submits a question. Older clients and unrecognised files use the earlier transport. A broken transfer is never resubmitted automatically.
+
+Four generated questions with 11.8 seconds of speech after trimming decoded to identical PCM on the relay. Compared with 0.4.27's length packing, the payloads went from 17,761 to 15,399 bytes, 21,824 to 19,462, 24,076 to 21,714 and 26,265 to 23,903. The reduction depends on packet duration and size. These samples used 20 ms packets. Watch recordings with 60 ms packets save fewer bytes per second.
+
+For a hardware check, use Speak for a short and a longer question, finish both replies and run the private timing summary. Mic kbps is the average of the full recording including silence, excluding record headers. The percentage saved compares the Bluetooth payload to the trimmed Zepp file before any packing. Both counts exclude Bluetooth transport headers.
+
 ## 0.4.27 transport changes
 
 A confirmed Speak recording triggers the phone's authenticated health check immediately. Test mic stays local. The phone reuses a successful check once for the same key within 35 seconds. If the user stops quickly, it waits up to 400 ms for a check already in progress before falling back to the ordinary status request. No Muse call starts during recording.

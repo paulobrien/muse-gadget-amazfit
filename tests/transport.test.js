@@ -63,6 +63,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   const framed=Buffer.concat(Array.from({length:80},(_,i)=>{
     const frame=Buffer.alloc(53,i)
     frame.writeUInt32BE(45)
+    frame[8]=72 // 20 ms mono SILK
+    frame[9]=128
     return frame
   }))
   const telemetry=[]
@@ -520,7 +522,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse reply')
     assert.equal(turns,5)
     assert.equal(checks,beforeWarmup+1)
-    assert.deepEqual(uploaded,framed)
+    const question=Buffer.from(framed)
+    for(let pos=0;pos<question.length;pos+=53) question.fill(0,pos+4,pos+8)
+    assert.deepEqual(uploaded,question)
+    assert.deepEqual(Buffer.from(recording),framed)
     assert.equal(played,'data://muse-reply.opus')
     assert.equal(plays,prior+3)
     assert.ok(!files.has('muse-voice-0.opus'))
@@ -531,6 +536,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(plays,prior+4)
     for (let i=0;i<100 && telemetry.length<5;i++) await new Promise(resolve=>setTimeout(resolve,3))
     assert.equal(telemetry.length,5)
+    assert.equal(telemetry[4].recordKbps,18)
+    assert.equal(telemetry[4].questionBytes,4240)
+    assert.equal(telemetry[4].uploadBytes,3680)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)

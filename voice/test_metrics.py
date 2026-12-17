@@ -3,6 +3,15 @@ from metrics import measurements, summary
 
 
 class MetricsTest(unittest.TestCase):
+    def test_recording_rate_and_packing(self):
+        t = dict(minute=100, outcome='reply', recordKbps=13.6, replyKbps=10,
+                 questionBytes=16500, uploadBytes=15450)
+        result = summary(dict(limit=500, turns=[t]), now=6000)
+        self.assertRegex(result, r'Recorder Opus kbps\s+1\s+13.60')
+        self.assertRegex(result, r'Question packing saved %\s+1\s+6.36')
+        self.assertRegex(result, r'10\s+13.6')
+        self.assertNotIn('packedPercent', measurements(dict(questionBytes=0, uploadBytes=0)))
+
     def test_empty_or_partial(self):
         report = {'limit': 500, 'turns': []}
         self.assertIn('0 replies', summary(report))

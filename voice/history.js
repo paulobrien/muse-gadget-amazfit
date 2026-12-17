@@ -59,6 +59,16 @@ export class TurnHistory {
     copyMs(watch,body,['totalMs','startMs','uploadMs','firstDataMs'])
     if (valid(body.audibleMs) && body.audibleMs<=body.totalMs) watch.audibleMs=Math.round(body.audibleMs)
     if (valid(servedMs)) watch.servedMs=servedMs
+    // Full recording bitrate, then the trimmed question before and after
+    // Bluetooth packing. Only store a complete set of bounded numbers.
+    const {recordKbps,questionBytes,uploadBytes}=body
+    if (valid(recordKbps,512) && recordKbps>0 &&
+        Number.isInteger(questionBytes) && questionBytes>=10 && questionBytes<=288*1024 &&
+        Number.isInteger(uploadBytes) && uploadBytes>=3 && uploadBytes<questionBytes) {
+      watch.recordKbps=Math.round(recordKbps*100)/100
+      watch.questionBytes=questionBytes
+      watch.uploadBytes=uploadBytes
+    }
     for (const field of ['up','down']) {
       if (valid(body[field],10000)) watch[field]=Math.round(body[field]*100)/100
     }

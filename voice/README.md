@@ -161,6 +161,10 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
+## Watch 0.4.28 upload measurements
+
+The phone includes three optional numbers in the existing authenticated timing receipt. recordKbps measures Opus payload bits per millisecond across the original recording. questionBytes counts the trimmed question with Zepp headers. uploadBytes counts the question payload sent over Bluetooth after packing. The metrics script reports these separately from link speed and the reply target. Missing fields on earlier builds remain blank. The existing 500-turn and 30-day limits apply. See [upload format and measurements](../docs/streaming.md).
+
 ## Engine 24 and watch 0.4.27
 
 The existing adaptive=true field indicates that the client accepts a relay-selected rate. The Worker sets replyKbps to 10 for those growing replies, regardless of previous transfer speed. Other clients keep the 18 kbps default. The phone cannot set a numeric bitrate. The engine reports the selected rate in timing history. The watch recorder and input pacing are unchanged.

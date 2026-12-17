@@ -1,5 +1,5 @@
 import { MAX_QUESTION } from '../lib/packet.js'
-import { encode, decode, packLengths, restoreLengths } from '../lib/audio-wire.js'
+import { encode, decode, restoreQuestion, packLengths, restoreLengths } from '../lib/audio-wire.js'
 import { endpoint } from './endpoint.js'
 
 const KEY = 'voice-v1'
@@ -94,9 +94,9 @@ export async function relay(msg) {
     const current=receipt
     if (!current || current.id!==msg.id || current.until<=Date.now() || !key) return {}
     receipt=null
-    // Only timing scalars cross this route. Playback never waits for the POST.
+    // Only timing, bitrate and byte counts cross this route. Playback never waits for the POST.
     const {totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}=msg
-    post('/timing',key,{id:current.job,totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
+    post('/timing',key,{id:current.job,...current.stats,totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
     return {}
   }
   if (msg.op === 'avatar' || msg.op === 'avatarStatus') {
@@ -147,11 +147,12 @@ export async function relay(msg) {
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
     flight = {id:msg.id,binary:msg.binary===1,adaptive:msg.adaptive===true, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
+      lean:msg.binary===1 && msg.compact===1 && msg.lean===1, recordKbps:msg.recordKbps,
       queue:[], remote:0, compact:msg.compact===1, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
       early:msg.early===true && msg.binary===1 && msg.growing===true && msg.continuous===true && msg.stream===true,
       growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
-    return flight.binary ? {ready:true,binary:1,...(msg.window===2 ? {window:2} : {}),...(flight.early ? {early:true} : {}),...(flight.compact ? {compact:1} : {})} : {ready:true}
+    return flight.binary ? {ready:true,binary:1,...(flight.lean ? {lean:1} : {}),...(msg.window===2 ? {window:2} : {}),...(flight.early ? {early:true} : {}),...(flight.compact ? {compact:1} : {})} : {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
@@ -163,8 +164,9 @@ export async function relay(msg) {
   if (f.binary!==(msg.binary===1)) return {error:'Link lost'}
   if (f.continuous) renew()
   if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= (f.binary ? msg.limit : 2800)) {
+    if (f.lean && !msg.packedSize) { clear(); return {error:'Clip size'} }
     if (f.binary && !msg.at && msg.packedSize) {
-      if (!f.compact || f.size>32768 || !(msg.packedSize>0 && msg.packedSize<f.size)) {
+      if (!f.compact || (!f.lean && f.size>32768) || !(msg.packedSize>0 && msg.packedSize<f.size)) {
         clear()
         return {error:'Clip size'}
       }
@@ -184,7 +186,7 @@ export async function relay(msg) {
       try {
         const data=new Uint8Array(f.size)
         if (decode(f.audio,data,0)!==f.size) throw Error()
-        const original=restoreLengths(data)
+        const original=f.lean ? restoreQuestion(data,f.original) : restoreLengths(data)
         if (original.length!==f.original) throw Error()
         f.audio=encode(original)
       } catch (_) {
@@ -233,7 +235,8 @@ export async function relay(msg) {
     if (f.binary) { response.rawSize=f.rawSize; response.packed=f.packed; if(f.seal) response.seal=f.seal }
     if (f.offset === f.audio.length && f === flight) {
       if (!f.more) {
-        receipt={id:f.id,job:f.job,until:Date.now()+180000}
+        const stats=f.lean && f.original && Number.isFinite(f.recordKbps) ? {recordKbps:f.recordKbps,questionBytes:f.original,uploadBytes:f.size} : {}
+        receipt={id:f.id,job:f.job,stats,until:Date.now()+180000}
         clear()
       }
       else { f.audio=''; f.offset=0; f.part++ }

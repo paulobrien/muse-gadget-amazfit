@@ -29,6 +29,8 @@ def measurements(row):
     # latency components, nor can they identify where a network stall happened.
     if 'receivingMs' in values and 'replyMs' in values:
         values['excess'] = max(0, values['receivingMs'] - values['replyMs'])
+    if 0 < values.get('uploadBytes', 0) < values.get('questionBytes', 0):
+        values['packedPercent'] = 100 * (1 - values['uploadBytes']/values['questionBytes'])
     return values
 
 
@@ -83,10 +85,14 @@ def summary(report, days=30, recent=5, now=None):
     for flag, label in [(True, 'Reused'), (False, 'New')]:
         add(label + ' control connection, relay', 'relayMs',
             [v for r, v in zip(replies, rows) if r.get('controlReused') is flag])
+    add('Recorder Opus kbps', 'recordKbps', divisor=1)
+    add('Trimmed question bytes', 'questionBytes', divisor=1)
+    add('Bluetooth question payload bytes', 'uploadBytes', divisor=1)
+    add('Question packing saved %', 'packedPercent', divisor=1)
     add('Upload kB/s', 'up', divisor=1)
     add('Download kB/s', 'down', divisor=1)
     if turns and recent:
-        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess   kbps']
+        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess  Reply kbps  Mic kbps']
         for turn in turns[:recent]:
             dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
             outcome = turn['outcome'] if turn['outcome'] in ('reply', 'failed', 'cancelled') else '?'
@@ -94,7 +100,7 @@ def summary(report, days=30, recent=5, now=None):
             parts = [f"{row[field]/1000:9.2f}" if field in row else '        -'
                      for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay', 'excess')]
             lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts)
-                         + f" {turn.get('replyKbps','-'):>6}")
+                         + f" {turn.get('replyKbps','-'):>11} {row.get('recordKbps','-'):>9}")
     details = [t for t in turns[:recent] if 'maxGapMs' in t]
     if details:
         lines += ['', 'Delivery timings in ms. After is audio delivered before the largest uncovered gap.',
