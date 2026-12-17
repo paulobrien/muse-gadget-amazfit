@@ -60,6 +60,26 @@ class Streaming(unittest.TestCase):
         self.assertEqual(reply.audio[-960:], b'\x05\x32' * 480)
         self.assertTrue(all(server.decode(base64.b64decode(p['audio'])) for p in parts))
 
+    def test_growing_file_matches_one_encode(self):
+        for ms in (480, 3200, 3220, 9365, 73540):
+            pcm = (bytes(range(256)) * (ms * 48 // 256 + 1))[:ms * 48]
+            parts = []
+            with server.encoder() as packets:
+                stream = server.GrowingFile(parts.append, packets)
+                pending = bytearray()
+                for pos in range(0, len(pcm), 16922):
+                    pending.extend(pcm[pos:pos+16922])
+                    stream.push(pending)
+                    self.assertLess(len(pending), stream.batch + 960)
+                parts.append(stream.take(pending, len(pending)))
+            self.assertEqual(sum(p['ms'] for p in parts), ms)
+            self.assertTrue(all(p['growing'] and p['ms'] > 0 for p in parts))
+            self.assertEqual([p['part'] for p in parts], list(range(len(parts))))
+            file = b''.join(base64.b64decode(p['audio']) for p in parts)
+            self.assertEqual(file, server.encode(pcm + bytes(960)))
+            if ms < 30000:
+                self.assertGreaterEqual(len(server.decode(file)), len(pcm))
+
     def test_quiet_join_removes_only_silence(self):
         clips = server.ContinuousSegments(lambda part: parts.append(part))
         parts = []

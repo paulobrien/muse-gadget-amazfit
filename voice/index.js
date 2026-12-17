@@ -94,7 +94,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 16) {
+          if ((await this.engine({health:true})).version !== 17) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -102,9 +102,9 @@ export class Room extends DurableObject {
         if (options.streamTest===true) {
           let first
           const last=await this.engine({stream:true,streamTest:true},clip=>{
-            if (clip.part===0 && clip.audio) first=Date.now()
+            if (clip.part===0 && clip.audio && clip.growing===true) first=Date.now()
           })
-          return send({stream:!!first && last.part===1 && !!last.audio,
+          return send({stream:!!first && last.part===1 && !!last.audio, growing:last.growing===true,
             leadMs:first ? Date.now()-first : 0})
         }
         if (options.avatar === true) {
@@ -214,6 +214,7 @@ export class Room extends DurableObject {
     this.lock = true
     const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
+      growing:body.stream===true && body.continuous===true && body.growing===true,
       clips:[], queued:0, next:0}
     if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
     job.pending = this.run(job,current,body.audio)
@@ -297,8 +298,10 @@ export class Room extends DurableObject {
 
   async run(job,current,audio) {
     try {
-      let count=0, ms=0, encoded=0, firstClipMs
+      let count=0, ms=0, encoded=0, firstClipMs, growing
       const check=part=>{
+        if (!count) growing=part.growing===true
+        if ((growing && !job.growing) || growing!==(part.growing===true)) throw Error('Invalid stream mode')
         if (part.part!==count || typeof part.audio!=='string' || !part.audio ||
             part.audio.length>131072 || !(part.ms>0 && part.ms<=16000)) throw Error('Invalid voice clip')
         ms+=part.ms
@@ -311,16 +314,16 @@ export class Room extends DurableObject {
         if (job!==this.job || job.expires<=Date.now()) throw Error('Cancelled')
         job.queued+=part.audio.length
         if (job.queued>512*1024) throw Error('Backlog full')
-        job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true})
+        job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true,...(growing ? {growing:true} : {})})
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
-      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous},job.stream ? onClip : null,job)
-      if (count && !result.error) check(result)
+      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous,growing:job.growing},job.stream ? onClip : null,job)
+      if ((count || result.growing) && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?
-        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
+        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(growing ? {growing:true} : {}),...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
     } catch (error) {
       this.last = {status:'Relay failed'}
       job.result = {error:error.message==='Backlog full' ? 'Watch too slow' : 'Reply interrupted'}

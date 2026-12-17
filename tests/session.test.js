@@ -578,3 +578,78 @@ test('reply parts arrive during playback, and cancellation suppresses every late
     d.app.close()
   }
 })
+
+test('one growing file plays through, resumes once at early EOF, or cancels safely',async()=>{
+  for (const mode of ['through','early','snapshot','cancel','locked','no seek','short write']) {
+    const d=pair()
+    let gets=0, release, saved=0, seeks=[], cancels=0, locked=mode==='locked'
+    const every=d.every,stop=d.cancel
+    d.every=(fn,delay)=>{
+      if (delay===100) return every(fn,delay)
+      queueMicrotask(fn)
+      return 99
+    }
+    d.cancel=id=>{if (id!==99) stop(id)}
+    d.writePart=()=>assert.fail('unexpected separate file')
+    d.writeVoice=data=>{saved=data.byteLength}
+    d.appendVoice=(data,at)=>{
+      assert.equal(saved,at)
+      if (locked && at===6) { locked=false; throw Error('locked') }
+      saved+=mode==='short write' && at===6 ? 1 : data.byteLength
+    }
+    d.size=path=>path==='muse-reply.opus' ? saved : d.file
+    d.request=async msg=>{
+      if (msg.op==='start') { assert.equal(msg.growing,true); return {ready:true} }
+      if (msg.op==='put') return msg.at===7800 ? {waiting:true} : {next:msg.at+msg.chunk.length}
+      if (msg.op==='cancel') { cancels++;return {} }
+      const part=gets++
+      if (part===2) await new Promise(resolve=>{release=resolve})
+      return {ms:1600,chunk:'YWJj',at:0,total:4,part,more:part<3,growing:true}
+    }
+    d.app.muse()
+    await flush()
+    assert.equal(d.state.phase,'loading')
+    assert.equal(d.play.input.file,'data://muse-reply.opus')
+    assert.equal(saved,6)
+    d.play.seek=p=>{seeks.push(p); return mode!=='no seek'}
+    d.play.emit('PREPARE',true)
+    if (mode==='cancel') d.app.main()
+    if (mode==='early' || mode==='no seek') {
+      d.advance(3200)
+      d.play.emit('COMPLETE')
+      assert.equal(d.state.phase,'voice')
+    } else d.advance(800)
+    release()
+    await flush()
+    if (mode==='cancel' || mode==='short write') {
+      assert.equal(cancels,1)
+      assert.equal(saved,mode==='cancel'?6:7)
+      assert.equal(d.state.voice,false)
+      assert.equal(d.state.phase,'ready')
+      d.app.close()
+      continue
+    }
+    assert.equal(saved,12)
+    if (mode==='through' || mode==='snapshot') {
+      assert.equal(d.state.phase,'playing')
+      d.advance(mode==='through'?5600:2400)
+      d.play.emit('COMPLETE')
+    }
+    if (mode!=='through') {
+      assert.equal(d.state.phase,'loading')
+      d.play.emit('PREPARE',true)
+      assert.deepEqual(seeks,[mode==='locked'?10:48])
+      if (mode==='no seek') assert.equal(d.state.error,'Use Play reply')
+      else d.play.emit('COMPLETE')
+    }
+    assert.equal(d.state.phase,'ready')
+    assert.equal(d.play.starts,1)
+    d.app.main()
+    d.play.emit('PREPARE',true)
+    assert.equal(d.play.starts,2)
+    assert.equal(d.play.input.file,'data://muse-reply.opus')
+    d.play.emit('COMPLETE')
+    assert.equal(d.state.phase,'ready')
+    d.app.close()
+  }
+})

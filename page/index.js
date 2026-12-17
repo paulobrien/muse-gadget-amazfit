@@ -1,6 +1,6 @@
 import { VOICE_FILE, partFile } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
-import { openSync, readSync, closeSync, O_RDONLY, renameSync, readdirSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
+import { openSync, readSync, writeSync, closeSync, O_RDONLY, O_WRONLY, O_APPEND, renameSync, readdirSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
@@ -82,6 +82,15 @@ Page(BasePage({
       writeVoice: data => {
         if (!eraseFile(VOICE_FILE)) throw Error('Cannot replace voice reply')
         writeFileSync({ path: VOICE_FILE, data })
+      },
+      appendVoice: (data,offset) => {
+        if (size(VOICE_FILE)!==offset) throw Error('Reply length changed')
+        const fd=openSync({path:VOICE_FILE,flag:O_WRONLY | O_APPEND})
+        if (!(fd>=0) || fd==null) throw Error('Reply locked')
+        try {
+          const length=data.byteLength
+          if (writeSync({fd,buffer:data,offset:0,length})!==length) throw Error('Short write')
+        } finally { closeSync({fd}) }
       },
       writeReturn: data => {
         if (!eraseFile(RETURN_FILE)) throw Error('Cannot replace previous reply')

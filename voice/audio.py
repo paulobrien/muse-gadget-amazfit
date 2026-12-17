@@ -1,4 +1,5 @@
 """Zepp opus_demo packets, mono. Muse uses 24 kHz PCM16LE."""
+from contextlib import contextmanager
 import ctypes as c
 import struct
 
@@ -43,22 +44,32 @@ def decode(data):
         lib.opus_decoder_destroy(handle)
 
 
-def encode(pcm):
+@contextmanager
+def encoder():
+    """One Opus state across complete packets until the final flush."""
     handle = lib.opus_encoder_create(24000, 1, 2048, None)
     if not handle:
         raise RuntimeError()
-    output = bytearray()
-    buf = c.create_string_buffer(1275)
-    end = c.c_uint32()
     try:
         if lib.opus_encoder_ctl(handle, 4002, num(18000)):
             raise RuntimeError()
-        for i in range(0, len(pcm), 960):
-            frame = pcm[i:i+960].ljust(960, b'\0')
-            n = lib.opus_encode(handle, frame, 480, buf, len(buf))
-            if n <= 0 or lib.opus_encoder_ctl(handle, 4031, c.byref(end)):
-                raise RuntimeError()
-            output += struct.pack('>II', n, end.value) + buf.raw[:n]
-        return bytes(output)
+        buf = c.create_string_buffer(1275)
+        end = c.c_uint32()
+
+        def packets(pcm):
+            output = bytearray()
+            for i in range(0, len(pcm), 960):
+                frame = pcm[i:i+960].ljust(960, b'\0')
+                n = lib.opus_encode(handle, frame, 480, buf, len(buf))
+                if n <= 0 or lib.opus_encoder_ctl(handle, 4031, c.byref(end)):
+                    raise RuntimeError()
+                output += struct.pack('>II', n, end.value) + buf.raw[:n]
+            return bytes(output)
+        yield packets
     finally:
         lib.opus_encoder_destroy(handle)
+
+
+def encode(pcm):
+    with encoder() as packets:
+        return packets(pcm)

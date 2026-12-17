@@ -48,7 +48,8 @@ export async function relay(msg) {
     const check = await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true}
+    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
+      growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
     return {ready:true}
   }
@@ -65,7 +66,7 @@ export async function relay(msg) {
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous})
+    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous,growing:f.growing})
     f.audio = ''
     f.job = result.id
     return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
@@ -82,6 +83,8 @@ export async function relay(msg) {
       if (result.waiting) return {waiting:true}
       if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
       if ((result.part!=null || f.part>0 || result.more) && result.part!==f.part) return {error:'Reply order'}
+      if (!f.part) f.joined=result.growing===true
+      if ((f.joined && !f.growing) || f.joined!==(result.growing===true)) return {error:'Reply order'}
       f.more=result.more===true
       f.audio = result.audio
       f.ms = result.ms
@@ -95,7 +98,7 @@ export async function relay(msg) {
     }
     const chunk = f.audio.slice(f.offset,f.offset+2600)
     f.offset += chunk.length
-    const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more}
+    const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more,...(f.joined ? {growing:true} : {})}
     if (f.offset === f.audio.length && f === flight) {
       if (!f.more) clear()
       else { f.audio=''; f.offset=0; f.part++ }

@@ -263,3 +263,32 @@ test('the stream parser accepts many small records but rejects oversized records
   assert.equal(n,22)
   await assert.rejects(readTurn(stream('X'.repeat(181000)),()=>{}),/Oversize/)
 })
+
+test('growing mode is explicit on every batch, including a short single batch',async()=>{
+  for (const count of [0,1]) {
+    const {room,post}=await setup(true)
+    room.invoke=async (_,args,emit)=>{
+      assert.equal(args.growing,true)
+      if (count) emit({part:0,ms:1600,audio:'abcd',growing:true})
+      return {part:count,ms:200,audio:'tail',growing:true}
+    }
+    const job=await post('turn',{audio:'test',stream:true,continuous:true,growing:true})
+    await room.job.pending
+    for(let part=0;part<=count;part++){
+      const clip=await post('result',{...job,part})
+      assert.equal(clip.growing,true)
+      assert.equal(clip.audio,part===count?'tail':'abcd')
+    }
+  }
+})
+
+test('never switch between independent and joined packets mid-reply',async()=>{
+  const {room,post}=await setup(true)
+  room.invoke=async (_,args,emit)=>{
+    emit({part:0,ms:1600,audio:'abcd',growing:true})
+    return {part:1,ms:200,audio:'tail'}
+  }
+  const job=await post('turn',{audio:'test',stream:true,continuous:true,growing:true})
+  await room.job.pending
+  assert.equal((await post('result',{...job,part:0})).error,'Reply interrupted')
+})

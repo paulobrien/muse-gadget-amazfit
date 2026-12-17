@@ -107,6 +107,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         ms += 700
         assert.equal(JSON.parse(body).stream,true)
         assert.equal(JSON.parse(body).continuous,true)
+        assert.equal(JSON.parse(body).growing,true)
         turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
@@ -114,6 +115,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       ms += 2000
       assert.ok(url.endsWith('/result'))
       assert.equal(JSON.parse(body).id,'job')
+      if (turns===4) {
+        const part=JSON.parse(body).part
+        return {body:{part,growing:true,more:part===0,audio:sample.toString('base64'),ms:1600}}
+      }
       if (turns===3) {
         const part=JSON.parse(body).part
         if (part===1) await new Promise(resolve=>{ release=resolve })
@@ -167,8 +172,23 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/display': { setPageBrightTime() {}, resetPageBrightTime() {},
       pauseDropWristScreenOff() {}, resetDropWristScreenOff() {} },
     '@zos/fs': {
-      O_RDONLY:0,
-      openSync({path,flag}) { assert.equal(flag,0); opened++; return files.get(path) },
+      O_RDONLY:0,O_WRONLY:1,O_APPEND:8,
+      openSync({path,flag}) {
+        opened++
+        if (flag===9) {
+          assert.equal(path,'muse-reply.opus')
+          return 99
+        }
+        assert.equal(flag,0)
+        return files.get(path)
+      },
+      writeSync({fd,buffer,offset,length}) {
+        assert.equal(fd,99)
+        const path='muse-reply.opus'
+        const joined=Uint8Array.from(Buffer.concat([Buffer.from(files.get(path)),Buffer.from(buffer,offset,length)]))
+        files.set(path,joined.buffer)
+        return length
+      },
       readSync({fd,buffer,position,length}) {
         assert.ok(length>0 && length<=1950)
         new Uint8Array(buffer).set(new Uint8Array(fd,position,length))
@@ -425,6 +445,19 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Play reply')
     assert.equal(plays,completePlays+2)
     assert.equal(sends,completeSends)
+    tap('Done')
+    const prior=plays
+    tap('Record')
+    timer()
+    tap('Stop & send')
+    timer()
+    await waitFor('Muse reply')
+    assert.equal(played,'data://muse-reply.opus')
+    assert.equal(plays,prior+1)
+    assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat([sample,sample]))
+    assert.equal(opened,closed)
+    tap('Play reply')
+    assert.equal(plays,prior+2)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)
