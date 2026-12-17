@@ -111,13 +111,15 @@ async function refresh(key,msg,job) {
   const slot = msg.slot
   const edge = response.edge===224 ? 224 : 176
   job.stage='download'
-  const name='muse-'+slot+'.png'
+  // Separate the two sheet formats and both slots, keeping disk use bounded.
+  const name='muse-'+edge+'-'+slot+'.png'
+  const raw='data://download/source-'+edge+'-'+slot+'.png'
   const target='data://download/'+name
   function download(filePath) {
     return bounded(new Promise((ok,fail)=>{
       const task = network.downloader.downloadFile({
         url:endpoint+'/portrait',filePath,timeout:60000,
-        headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision}
+        headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision,'Cache-Control':'no-cache, no-store'}
       })
       task.onSuccess = ev=>Number(ev.statusCode)===200 ?
         ok(ev.filePath || ev.tempFilePath || filePath) : fail()
@@ -125,16 +127,15 @@ async function refresh(key,msg,job) {
     }),65000)
   }
   const interrupted=()=>flight || settings.settingsStorage.getItem(KEY)!==key
-  const filePath=await download(target)
+  const filePath=await download(raw)
   if (interrupted()) { job.stage='busy'; return }
   if (typeof image==='undefined' || !image || typeof image.convert!=='function') {
     job.stage='noConverter'
     return
   }
   job.stage='convert'
-  // Match the Zepp download sample. Convert the returned path in place.
-  // A renamed temporary file needs an explicit destination for the watch.
-  let destination=filePath===name || filePath.endsWith('/'+name) ? filePath : target
+  // Keep the downloaded PNG separate from the native file sent over BLE.
+  let destination=target
   async function convert(source) {
     const result=await image.convert({filePath:source,targetFilePath:destination})
     if (result===false) throw Error('Conversion rejected')
@@ -145,13 +146,13 @@ async function refresh(key,msg,job) {
     result=await bounded(convert(filePath),45000)
   } catch (error) {
     // Never overlap two conversions after a timeout. On an explicit rejection,
-    // retry once using separate source and destination files.
+    // retry in place on phones that require the downloader's resolved path.
     if (error && error.message==='Avatar timeout') { job.stage='convertTimeout'; return }
     if (interrupted()) { job.stage='busy'; return }
     job.stage='download'
-    const source=await download('data://download/muse-sheet.png')
+    const source=await download(target)
     if (interrupted()) { job.stage='busy'; return }
-    destination=target
+    destination=source===name || source.endsWith('/'+name) ? source : target
     job.stage='convert'
     try {
       result=await bounded(convert(source),45000)

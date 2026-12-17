@@ -43,18 +43,18 @@ async function exercise({convert,queueError=false,status=200,timeout=false}={}) 
   assert.fail('Avatar job did not settle')
 }
 
-test('retry a rejected in-place conversion once with a fresh source and separate output',async()=>{
+test('retry a rejected separate conversion once using a fresh in-place download',async()=>{
   const attempts=[]
   const {sent,downloads,stage}=await exercise({convert:async args=>{
     attempts.push(args)
-    if (args.filePath===args.targetFilePath) throw Error('private failure')
+    if (args.filePath!==args.targetFilePath) throw Error('private failure')
     return {...args,options:{size:123}}
   }})
   assert.equal(stage,'sent')
-  assert.equal(downloads.length,2)
+  assert.deepEqual(downloads,['data://download/source-176-1.png','data://download/muse-176-1.png'])
   assert.equal(attempts.length,2)
   assert.equal(sent.length,1)
-  assert.equal(sent[0].path,'data://download/muse-1.png')
+  assert.equal(sent[0].path,'data://download/muse-176-1.png')
   assert.equal(sent[0].options.size,123)
 })
 

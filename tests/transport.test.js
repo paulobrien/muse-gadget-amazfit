@@ -72,12 +72,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     network:{downloader:{downloadFile(args) {
       download=args
       const task={}
-      setImmediate(()=>task.onSuccess({statusCode:200,filePath:'data://download/resolved/muse-0.png'}))
+      setImmediate(()=>task.onSuccess({statusCode:200,filePath:'data://download/resolved/source.png'}))
       return task
     }}},
     image:{convert:async args=>{
-      assert.equal(args.filePath,'data://download/resolved/muse-0.png')
-      assert.equal(args.targetFilePath,args.filePath)
+      assert.equal(args.filePath,'data://download/resolved/source.png')
+      assert.match(args.targetFilePath,/^data:\/\/download\/muse-224-[01]\.png$/)
+      assert.notEqual(args.targetFilePath,args.filePath)
       // A successful phone conversion can leave size reporting to the inbox.
       return {targetFilePath:args.targetFilePath}
     }},
@@ -98,6 +99,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
       if (url.endsWith('/avatar')) {
         assert.equal(JSON.parse(body).edge,224)
+        assert.equal(JSON.parse(body).revision,'')
         return {body:{revision,edge:224,palette:'ff99aa94ecff'}}
       }
       if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
@@ -190,7 +192,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       rmSync: ({path}) => files.delete(path) ? 0 : 1
     },
     '@zos/ui': {
-      getImageInfo:()=>{ throw Error('Firmware only supports bundled assets') },
+      getImageInfo:src=>{
+        if (offline) throw Error('No image metadata')
+        if (src.endsWith('224-0.png')) return {width:528,height:704}
+        return {width:672,height:896}
+      },
       widget: { BUTTON: 1, TEXT: 2, ARC: 3, IMG: 4, IMG_ANIM: 5 },
       anim_status: { START: 1, STOP: 3 }, event: { CLICK_DOWN: 7, MOVE: 8, CLICK_UP: 9, MOVE_OUT: 10 },
       prop: { ANIM_STATUS:'anim_status', VISIBLE: 'visible', MORE: 'more', TEXT: 'text' }, align: {},
@@ -421,12 +427,29 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(files.size,0)
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
+    // The first transfer reports the old dimensions despite 224 metadata.
+    const fallback=widgets.find(w=>w.src==='data://cached-muse-224-0.png')
+    assert.ok(fallback)
+    assert.equal(fallback.w,176)
+    assert.equal(fallback.h,176)
+    assert.equal(fallback.x,145)
+    assert.equal(fallback.y,42)
+    assert.equal(JSON.parse(files.get('muse-outfit.json')).pending,true)
+    assert.ok(shown().includes('Small avatar'))
+    await new Promise(resolve=>setTimeout(resolve,26))
+    assert.equal(Math.abs(fallback.pos_x)%176,0)
+    assert.equal(Math.abs(fallback.pos_y)%176,0)
+    ms+=31000
+    check()
+    for(let i=0;i<100 && JSON.parse(files.get('muse-outfit.json')).pending;i++) await new Promise(resolve=>setTimeout(resolve,5))
+    assert.ok(!JSON.parse(files.get('muse-outfit.json')).pending)
+    assert.equal(download.headers['Cache-Control'],'no-cache, no-store')
     assert.equal(download.headers['X-Muse-Revision'],revision)
     assert.equal(download.headers.Authorization,'Bearer '+savedKey)
     assert.equal(JSON.parse(files.get('muse-outfit.json')).revision,revision)
     assert.equal(face.visible,false)
     assert.ok(shown().includes('Avatar updated'))
-    const sheet=widgets.find(w=>w.src==='data://cached-muse-0.png')
+    const sheet=widgets.find(w=>w.src==='data://cached-muse-224-1.png')
     assert.equal(widgets.find(w=>w.text==='Record').normal_color,0xff99aa)
     assert.ok(sheet)
     checkForeground(sheet)
@@ -447,14 +470,14 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     page.onDestroy()
     offline=true
     const previous=widgets.length
-    assert.ok(files.has('cached-muse-0.png'))
-    assert.equal(JSON.parse(files.get('muse-outfit.json')).path,'cached-muse-0.png')
+    assert.ok(files.has('cached-muse-224-1.png'))
+    assert.equal(JSON.parse(files.get('muse-outfit.json')).path,'cached-muse-224-1.png')
     page.onInit()
     page.build()
     const restored=widgets.slice(previous)
     assert.ok(restored.length>5,'Page reinitialised')
-    assert.ok(restored.some(w=>w.src==='data://cached-muse-0.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
-    checkForeground(restored.find(w=>w.src==='data://cached-muse-0.png'))
+    assert.ok(restored.some(w=>w.src==='data://cached-muse-224-1.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
+    checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'))
     assert.equal(restored.find(w=>w.text==='Record').normal_color,0xff99aa)
   } finally {
     page?.onDestroy?.()
