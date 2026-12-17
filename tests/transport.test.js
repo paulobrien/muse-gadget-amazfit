@@ -190,6 +190,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/fs': {
       O_RDONLY:0,O_WRONLY:1,O_APPEND:8,
       openSync({path,flag}) {
+        if (flag===0 && !files.has(path)) return -1
         opened++
         if (flag===9) {
           assert.equal(path,'muse-reply.opus')
@@ -206,9 +207,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         return length
       },
       readSync({fd,buffer,position,length}) {
-        assert.ok(length>0 && length<=3456)
-        new Uint8Array(buffer).set(new Uint8Array(fd,position,length))
-        return length
+        assert.ok(length>0 && length<=4096)
+        const read=Math.min(length,Math.max(0,fd.byteLength-position))
+        if (read) new Uint8Array(buffer).set(new Uint8Array(fd,position,read))
+        return read
       },
       closeSync() { closed++ },
       readdirSync:()=>files.has('muse-voice-65.opus') ? [...files.keys()] : [],
@@ -321,7 +323,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     }
     checkForeground(face)
     assert.ok(!shown().includes('Muse'))
-    const record = widgets.find(w=>w.text==='Record')
+    const record = widgets.find(w=>w.text==='Speak')
     for (const w of widgets.filter(w=>w.visible && w.type===1)) {
       if (w!==record) assert.ok(w.y-record.y-record.h>=14)
       const dx=Math.abs(w.x+w.w/2-233)+(w.w-w.h)/2
@@ -368,11 +370,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(sends,0)
     tap('Test mic')
     assert.ok(lights()[0].includes('listen'))
-    assert.ok(shown().includes('Mic test'))
-    tap('Auto')
+    assert.ok(shown().includes('Auto on'))
     assert.ok(shown().includes('Checking mic'))
     assert.ok(shown().includes('Stop'))
-    tap('Manual')
+    tap('Auto on')
+    assert.ok(shown().includes('Auto off'))
     assert.ok(shown().includes('Mic test'))
     timer()
     tap('Stop')
@@ -404,7 +406,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     approved = true
     tap('Link phone')
     await waitFor('Muse ready')
-    tap('Record')
+    tap('Speak')
     timer()
     tap('Stop & send')
     timer()
@@ -438,11 +440,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
     // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
     recording=Uint8Array.from({length:128001},(_,i)=>(i*31)%251)
-    tap('Record')
+    tap('Speak')
     assert.ok(shown().includes('0.0s / 30s'))
     ms+=29900
     timer()
-    assert.ok(shown().includes('Listening'))
+    assert.ok(shown().includes('Auto on'))
     ms+=100
     timer()
     timer()
@@ -457,10 +459,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(captures,3)
     assert.equal(plays,before.plays+4)
     tap('Done')
-    assert.ok(shown().includes('Record'))
+    assert.ok(shown().includes('Speak'))
     assert.equal(files.size,0)
     recording=audio
-    tap('Record')
+    tap('Speak')
     timer()
     tap('Stop & send')
     timer()
@@ -479,7 +481,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(sends,completeSends)
     tap('Done')
     const prior=plays
-    tap('Record')
+    tap('Speak')
     timer()
     tap('Stop & send')
     timer()
@@ -493,7 +495,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Done')
     const beforeWarmup=checks
     recording=Uint8Array.from(framed)
-    tap('Record')
+    tap('Speak')
     timer()
     timer()
     timer()
@@ -551,7 +553,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(face.visible,false)
     assert.ok(shown().includes('Avatar updated'))
     const sheet=widgets.find(w=>w.src==='data://cached-muse-224-1.png')
-    assert.equal(widgets.find(w=>w.text==='Record').normal_color,0xff99aa)
+    assert.equal(widgets.find(w=>w.text==='Speak').normal_color,0xff99aa)
     assert.ok(sheet)
     checkForeground(sheet)
     drag(sheet,65,89)
@@ -579,7 +581,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(restored.length>5,'Page reinitialised')
     assert.ok(restored.some(w=>w.src==='data://cached-muse-224-1.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
     checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'),restored)
-    assert.equal(restored.find(w=>w.text==='Record').normal_color,0xff99aa)
+    assert.equal(restored.find(w=>w.text==='Speak').normal_color,0xff99aa)
   } finally {
     page?.onDestroy?.()
     const face = widgets.find(w=>w.type===5)

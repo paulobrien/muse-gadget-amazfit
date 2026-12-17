@@ -73,6 +73,16 @@ Page(BasePage({
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
+      peekRecording(position,length) {
+        const fd=openSync({path:FILE,flag:O_RDONLY})
+        if (fd==null || fd<0) throw Error('Recording unavailable')
+        try {
+          const buffer=new ArrayBuffer(length)
+          const n=readSync({fd,buffer,position,length})
+          if (!Number.isInteger(n) || n<0 || n>length) throw Error('Live read failed')
+          return new Uint8Array(buffer,0,n)
+        } finally { closeSync({fd}) }
+      },
       readChunk(position,length) {
         const fd=openSync({path:FILE,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')

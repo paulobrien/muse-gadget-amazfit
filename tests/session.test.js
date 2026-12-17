@@ -645,7 +645,7 @@ function activeFile(d) {
   const samples=[]
   d.readChunk=(at,n)=>Uint8Array.from(samples.slice(at,at+n)).buffer
   d.start()
-  d.app.toggleAuto()
+  assert.equal(d.state.autoEnabled,true)
   return (active,ms,toc=104)=>{
     for (let i=0;i<ms;i+=100) {
       for (let j=0;j<5;j++) samples.push(0,0,0,3,0,0,0,0,toc,active?128:0,0)
@@ -675,27 +675,29 @@ test('voice activity requires speech then 1.6 seconds of fresh quiet, with manua
   assert.equal(d.state.phase,'ready')
   d.app.remove()
   d.start()
-  assert.equal(d.state.auto,'')
+  assert.equal(d.state.autoEnabled,true)
   d.app.toggleAuto()
+  assert.equal(d.state.autoEnabled,false)
   d.app.main()
   assert.equal(d.state.phase,'saving')
   assert.equal(d.rec.stops,2)
 })
 
 test('locked, stale, invalid, stereo, multi-frame and CELT inputs never auto-stop',()=>{
-  for (const input of ['locked','late','unreadable',128,108,105,16]) {
+  for (const input of ['locked','late','unreadable',128,108,105,'bad']) {
     const d=rig(), feed=activeFile(d)
     feed(true,600)
     if (input==='late') d.advance(2800)
     else {
       if (input==='locked') d.readChunk=()=>{throw Error()}
       if (input==='unreadable') d.readChunk=()=>new ArrayBuffer(1)
+      if (input==='bad') d.readChunk=(_,n)=>new Uint8Array(n).buffer
       feed(false,2400,typeof input==='number'?input:104)
     }
     assert.equal(d.rec.stops,0)
-    assert.equal(d.state.auto,'Use manual stop')
-    d.app.toggleAuto()
-    assert.equal(d.state.auto,'')
+    assert.equal(d.state.autoEnabled,false)
+    const reason={late:'file stalled',locked:'file locked',unreadable:'read failed',bad:'packet size'}
+    assert.equal(d.state.auto,'Stop • '+(reason[input] || 'Opus mode'))
     d.app.main()
     assert.equal(d.rec.stops,1)
   }
@@ -710,4 +712,55 @@ test('disabling Auto or cancelling never submits a recording',()=>{
   d.app.remove()
   assert.equal(d.state.phase,'idle')
   assert.equal(d.file,0)
+})
+
+test('normal speech starts in Auto, locked files fall back and a new take resets Auto',()=>{
+  const d=rig()
+  d.app.main()
+  d.rec.emit('START',true)
+  assert.equal(d.state.localOnly,false)
+  assert.equal(d.state.autoEnabled,true)
+  d.advance(2800)
+  assert.equal(d.state.auto,'Stop • no live data')
+  assert.equal(d.state.autoEnabled,false)
+  assert.equal(d.rec.stops,0)
+  d.app.remove()
+  d.app.main()
+  d.rec.emit('START',true)
+  assert.equal(d.state.autoEnabled,true)
+  d.app.main()
+  assert.equal(d.state.phase,'saving')
+})
+
+test('a temporary lock recovers and a 40 ms SILK packet checks both activity flags',()=>{
+  const d=rig(), data=[]
+  d.readChunk=(at,n)=>{
+    if (data.length<100) throw Error()
+    return Uint8Array.from(data.slice(at,at+n)).buffer
+  }
+  d.start()
+  for (let i=0;i<12;i++) {
+    for (let j=0;j<5;j++) data.push(0,0,0,3,0,0,0,0,80,i<4?64:0,0)
+    d.file=data.length
+    d.advance(200)
+    if (i<11) assert.equal(d.rec.stops,0)
+  }
+  assert.equal(d.rec.stops,1)
+})
+
+test('Auto reads a growing file even when its directory entry shows zero bytes',()=>{
+  const d=rig(), data=[]
+  d.peekRecording=(at,limit)=>Uint8Array.from(data.slice(at,at+limit))
+  d.start()
+  for (let step=0;step<11;step++) {
+    for(let j=0;j<10;j++) data.push(0,0,0,3,0,0,0,0,104,step<3?128:0,0)
+    d.advance(200)
+    if(step<10) assert.equal(d.rec.stops,0)
+  }
+  assert.equal(d.rec.stops,1)
+  assert.equal(d.state.phase,'saving')
+  d.file=data.length
+  d.rec.emit('STOP')
+  d.advance(200)
+  assert.equal(d.state.phase,'ready')
 })
