@@ -162,7 +162,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       rmSync: ({path}) => files.delete(path) ? 0 : 1
     },
     '@zos/ui': {
-      getImageInfo:()=>({width:528,height:704}),
+      getImageInfo:()=>{ throw Error('Firmware only supports bundled assets') },
       widget: { BUTTON: 1, TEXT: 2, ARC: 3, IMG: 4, IMG_ANIM: 5 },
       anim_status: { START: 1, STOP: 3 }, event: { CLICK_DOWN: 7 },
       prop: { ANIM_STATUS:'anim_status', VISIBLE: 'visible', MORE: 'more', TEXT: 'text' }, align: {},
@@ -323,6 +323,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(download.headers.Authorization,'Bearer '+savedKey)
     assert.equal(JSON.parse(files.get('muse-outfit.json')).revision,revision)
     assert.equal(face.visible,false)
+    assert.ok(shown().includes('Avatar updated'))
     const sheet=widgets.find(w=>w.src==='data://download/muse-0.png')
     assert.ok(sheet)
     await new Promise(resolve=>setTimeout(resolve,26))

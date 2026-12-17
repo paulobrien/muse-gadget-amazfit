@@ -80,7 +80,7 @@ Page(BasePage({
       const inbox = files.getInbox ? files.getInbox() : files.inbox
       const event = files.getInbox ? 'NEWFILE' : 'newfile'
       stopSync = watchPortrait({
-        size,now:()=>Date.now(),idle:()=>render.idle,
+        size,now:()=>Date.now(),idle:()=>render.idle,awake,status:render.avatarStatus,
         read:path=>readFileSync({path,encoding:'utf8'}),
         write:(path,data)=>writeFileSync({path,data,encoding:'utf8'}),
         request:data=>this.request(data,{timeout:5000}),
@@ -88,7 +88,7 @@ Page(BasePage({
         listen:fn=>inbox.on(event,fn),unlisten:fn=>inbox.off(event,fn),
         next:()=>inbox.getNextFile(),display:src=>render.display(src)
       })
-    } catch (_) { /* Keep the bundled animation on unsupported firmware. */ }
+    } catch (_) { render.avatarStatus('Avatar unavailable') }
   },
   onDestroy() {
     if (stopSync) stopSync()

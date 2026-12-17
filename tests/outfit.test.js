@@ -56,3 +56,65 @@ test('the cached portrait survives interrupted and malformed updates, and change
   assert.equal(screens[2],'data://download/muse-1.png')
   end()
 })
+
+test('a failed check retries, reports progress and releases the display after a bounded interval', async () => {
+  let tick, now=0, receive, incoming, idle=true
+  const messages=[], holds=[], requests=[]
+  const stages=[{stage:'busy'},{stage:'checking'},{stage:'transfer',percent:42},{stage:'sent'}]
+  const close=watchPortrait({
+    idle:()=>idle,now:()=>now,awake:v=>holds.push(v),status:v=>messages.push(v),
+    size:()=>999,read:()=>'',write:()=>{},display:()=>true,
+    listen:fn=>{receive=fn},unlisten:()=>{},
+    next:()=>{const f=incoming;incoming=null;return f},
+    every:fn=>{tick=fn;return 3},cancel:()=>{},
+    request:async msg=>{requests.push(msg.op);return stages.shift()}
+  })
+  assert.equal(holds.at(-1),true)
+  const step=async ms=>{now+=ms;tick();await Promise.resolve()}
+  await step(5000)
+  assert.equal(messages.at(-1),'Avatar busy')
+  assert.equal(holds.at(-1),false)
+  await step(25000)
+  assert.equal(requests.length,1)
+  await step(5000)
+  idle=false
+  await step(5000)
+  assert.equal(requests.length,2)
+  idle=true
+  await step(5000)
+  assert.equal(messages.at(-1),'Avatar 42%')
+  await step(5000)
+  incoming={params:{type:'muse',slot:0,size:999,revision:'a'.repeat(64)},
+    filePath:'/untrusted/path',fileName:'muse-0.png',readyState:'transferred'}
+  receive()
+  assert.equal(messages.at(-1),'Avatar updated')
+  assert.deepEqual(requests,['avatar','avatar','avatarStatus','avatarStatus'])
+  await step(60000)
+  assert.equal(requests.length,4)
+  close()
+})
+
+test('a slow transfer cannot hold the screen indefinitely or override a late success', async () => {
+  let now=0, tick, receive, incoming, finish
+  const holds=[], labels=[]
+  const close=watchPortrait({
+    idle:()=>true,now:()=>now,awake:v=>holds.push(v),status:v=>labels.push(v),
+    size:()=>3,read:()=>'',write:()=>{},display:()=>true,
+    listen:fn=>{receive=fn},unlisten:()=>{},next:()=>incoming,
+    every:fn=>{tick=fn;return 4},cancel:()=>{},
+    request:()=>new Promise(resolve=>{finish=resolve})
+  })
+  tick()
+  finish({stage:'transfer',percent:50})
+  await Promise.resolve()
+  now=245000
+  tick()
+  assert.equal(holds.at(-1),false)
+  incoming={params:{type:'muse',slot:0,size:3,revision:'a'.repeat(64)},
+    filePath:'data://muse-0.png',readyState:'transferred'}
+  receive()
+  finish({stage:'failed'})
+  await Promise.resolve()
+  assert.equal(labels.at(-1),'Avatar updated')
+  close()
+})

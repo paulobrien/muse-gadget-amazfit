@@ -20,12 +20,17 @@ async function post(path, key, payload) {
 export async function relay(msg) {
   const storage = settings.settingsStorage
   let key = storage.getItem(KEY)
-  if (msg.op === 'avatar') {
-    if (key && !flight && !updating && (msg.slot===0 || msg.slot===1)) {
-      updating = true
-      refresh(key,msg).catch(()=>{}).finally(()=>{ updating=false })
+  if (msg.op === 'avatar' || msg.op === 'avatarStatus') {
+    if (!key) return {stage:'link'}
+    if (flight) return {stage:'busy'}
+    if (msg.op==='avatar' && !updating && (msg.slot===0 || msg.slot===1)) {
+      const job = {stage:'checking'}
+      avatar = updating = job
+      refresh(key,msg,job).catch(()=>{ job.stage=job.stage+'Error' }).finally(()=>{
+        if (updating===job) updating=null
+      })
     }
-    return {}
+    return {stage:avatar.stage,percent:avatar.percent}
   }
   if (msg.op === 'start') {
     clear()
@@ -76,35 +81,70 @@ export async function relay(msg) {
 }
 
 
-// The phone converts one sheet to its paired watch's native image format.
-// This runs separately from the audio requests. A missing update is harmless.
-let updating = false
-async function refresh(key,msg) {
-  const {revision} = await post('/avatar',key,{revision:msg.revision})
-  if (!/^[a-f0-9]{64}$/.test(revision) || revision===msg.revision || flight) return
+// Keep the watch RPC short. The watch polls this job independently while idle.
+let avatar = {stage:'failed'}, updating
+function bounded(task, ms) {
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Avatar timeout')),ms)
+    task.then(result=>{clearTimeout(timer);resolve(result)},error=>{clearTimeout(timer);reject(error)})
+  })
+}
+async function refresh(key,msg,job) {
+  const response = await bounded(post('/avatar',key,{revision:msg.revision}),60000)
+  if (response.error || flight) { job.stage='busy'; return }
+  const revision = response.revision
+  if (!/^[a-f0-9]{64}$/.test(revision)) { job.stage='pending'; return }
+  if (revision===msg.revision) { job.stage='current'; return }
   const slot = msg.slot
+  job.stage='download'
   const filePath = 'data://download/muse-sheet.png'
-  await new Promise((ok,fail)=>{
+  await bounded(new Promise((ok,fail)=>{
     const task = network.downloader.downloadFile({
-      url:endpoint+'/portrait',filePath,timeout:45000,
+      url:endpoint+'/portrait',filePath,timeout:60000,
       headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision}
     })
-    task.onSuccess = ev=>ev.statusCode===200 ? ok() : fail()
+    task.onSuccess = ev=>Number(ev.statusCode)===200 ? ok() : fail()
     task.onFail = fail
-  })
-  const result = await image.convert({filePath,targetFilePath:'data://download/muse-'+slot+'.png'})
-  if (flight || settings.settingsStorage.getItem(KEY)!==key) return
+  }),65000)
+  job.stage='convert'
+  const result = await bounded(image.convert({filePath,targetFilePath:'data://download/muse-'+slot+'.png'}),45000)
+  if (flight || settings.settingsStorage.getItem(KEY)!==key) { job.stage='busy'; return }
   const size = result.options.size
-  if (!(size>0 && size<=1600000)) return
+  if (!(size>0 && size<=1600000)) { job.stage='size'; return }
   const outbox = transferFile.getOutbox ? transferFile.getOutbox() : transferFile.outbox
+  job.stage='transfer'
   const file = outbox.enqueueFile(result.targetFilePath,{type:'muse',slot,revision,size})
   await new Promise(resolve=>{
-    const timer = setTimeout(resolve,180000)
-    file.on('change',ev=>{
-      if (ev.data.readyState==='transferred' || ev.data.readyState==='error') {
-        clearTimeout(timer)
-        resolve()
-      }
-    })
+    let timer, done=false
+    const finish=stage=>{
+      if (done) return
+      done=true
+      clearTimeout(timer)
+      job.stage=stage
+      resolve()
+    }
+    const deadline=Date.now()+600000
+    const reset=()=>{
+      clearTimeout(timer)
+      timer=setTimeout(()=>{
+        finish('stalled')
+        try { file.cancel() } catch (_) {}
+      },Math.max(0,Math.min(job.percent==null ? 600000 : 90000,deadline-Date.now())))
+    }
+    const state=value=>{
+      if (value==='transferred') finish('sent')
+      if (value==='error' || value==='canceled') finish('failed')
+    }
+    reset()
+    file.on('change',ev=>state(ev.data.readyState))
+    try {
+      file.on('progress',ev=>{
+        const n=Math.floor(100*ev.data.loadedSize/size)
+        if (done || !(n>=0 && n<=100) || n<=job.percent) return
+        job.percent=n
+        reset()
+      })
+    } catch (_) {}
+    state(file.readyState)
   })
 }
