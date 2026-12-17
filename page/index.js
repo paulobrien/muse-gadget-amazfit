@@ -14,6 +14,18 @@ function size(path = FILE) {
   } catch (_) { return 0 }
 }
 
+// One watch-local setting. Leave it alone when clearing a recording or reply.
+const FAST_PREF='muse-fast.bin'
+function readFast() {
+  if (size(FAST_PREF)!==1) return undefined
+  const value=new Uint8Array(readFileSync({path:FAST_PREF}))[0]
+  return value===1 ? true : value===0 ? false : undefined
+}
+function saveFast(enabled) {
+  writeFileSync({path:FAST_PREF,data:new Uint8Array([enabled ? 1 : 0]).buffer})
+  return readFast()===enabled
+}
+
 function eraseFile(path) {
   try {
     if (!statSync({ path })) return true
@@ -68,7 +80,7 @@ Page(BasePage({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
       opus: codec.OPUS,
-      size, erase, eraseReply, awake,
+      size, erase, eraseReply, awake, readFast, saveFast,
       request: (data, options) => this.request(data, options),
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),

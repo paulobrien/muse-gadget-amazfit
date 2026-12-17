@@ -372,9 +372,15 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(level,50)
     assert.equal(players,1)
     assert.equal(sends,0)
-    tap('Fast off')
     assert.ok(shown().includes('Fast on'))
+    assert.ok(!shown().includes('Fast off'))
+    assert.equal(files.has('muse-fast.bin'),false)
     tap('Fast on')
+    assert.ok(shown().includes('Fast off'))
+    const checkClean=enabled=>{
+      assert.deepEqual([...files.keys()],['muse-fast.bin'])
+      assert.deepEqual([...new Uint8Array(files.get('muse-fast.bin'))],[enabled ? 1 : 0])
+    }
     tap('Test mic')
     assert.ok(lights()[0].includes('listen'))
     assert.ok(!shown().includes('Auto on'))
@@ -397,7 +403,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(shown().includes('Reply verified'))
     assert.ok(shown().includes('Echo 24.0 kB/s'), shown().join(', '))
     tap('Done')
-    assert.equal(files.size, 0)
+    checkClean(false)
     const waitFor = async text => {
       for (let i=0;i<100;i++) {
         if (shown().includes(text)) return
@@ -446,7 +452,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       assert.equal(turns,1)
     }
     tap('Done')
-    assert.equal(files.size,0)
+    checkClean(false)
     assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
     // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
     recording=Uint8Array.from({length:128001},(_,i)=>(i*31)%251)
@@ -470,7 +476,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(plays,before.plays+4)
     tap('Done')
     assert.ok(shown().includes('Speak'))
-    assert.equal(files.size,0)
+    checkClean(false)
     recording=audio
     tap('Speak')
     timer()
@@ -547,7 +553,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(telemetry[4].uploadBytes,3680)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
-    assert.equal(files.size,0)
+    checkClean(true)
     assert.deepEqual(fastLabels(),['Fast on'])
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
@@ -613,6 +619,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(restored.some(w=>w.src==='data://cached-muse-224-1.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
     checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'),restored)
     assert.equal(restored.find(w=>w.text==='Speak').normal_color,0xff99aa)
+    restored.find(w=>w.visible && w.text==='Fast off').click_func()
+    assert.equal(new Uint8Array(files.get('muse-fast.bin'))[0],1)
+    page.onDestroy()
+    const again=widgets.length
+    page.onInit()
+    page.build()
+    assert.deepEqual(widgets.slice(again).filter(w=>w.visible && /^Fast /.test(w.text)).map(w=>w.text),['Fast on'])
   } finally {
     page?.onDestroy?.()
     const face = widgets.find(w=>w.type===5)

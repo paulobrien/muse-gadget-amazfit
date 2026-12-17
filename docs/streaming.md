@@ -1,5 +1,9 @@
 # Progressive voice on Zepp OS
 
+## 0.4.30 playback preference
+
+Fast starts on unless the watch has a saved off preference. The watch verifies the one-byte muse-fast.bin file after each change. Audio cleanup leaves it alone. Test both settings by closing and reopening the page, then check the bright button and the mode of the next phone request. A Fast request can still return a single file when there is no qualifying pause.
+
 ## 0.4.28 question uploads
 
 After Stop the existing scan counts payload bytes and packet durations across the full recording, before trimming. For supported single-frame mono SILK and hybrid Opus, both ends negotiate lean=1 over the binary bridge. The watch sends each retained packet as one length byte plus the original encoded payload. Lengths above 255 use a zero marker and two big-endian bytes. The phone restores the four-byte length and inserts zeros for the four-byte final range skipped by the relay decoder. This format applies only to questions. Local recordings, phone echo tests and replies retain their original records.
@@ -24,7 +28,7 @@ For a watch comparison, use similar questions and the same Fast setting on both 
 
 ## 0.4.26 field test
 
-Default playback waits for the complete reply. Fast mode opts into one optional file change. The phone starts polling as soon as the relay accepts a turn. The relay looks for resumed speech after a quiet window of 320 ms at RMS 60 or lower, in 20 ms PCM frames. A join requires at least 4000 ms of first-file content. The cut leaves 160 ms before resumed speech. The first encoder flushes once and a new encoder handles the rest. The final response still waits for the original SDK settlement and drain checks. The Worker and phone carry an explicit file boundary, byte length and CRC-32. The phone cannot combine batches across that boundary. The watch validates the original bytes after unpacking, checks the written length and starts from the closed first file after receiving at least 1600 ms into a separate tail file. Only COMPLETE may advance the experimental queue. Cancel removes incomplete files, and a completed pair replays from file one.
+In 0.4.26 the default was to wait for the complete reply. Fast mode allowed one file change. The phone starts polling as soon as the relay accepts a turn. The relay looks for resumed speech after a quiet window of 320 ms at RMS 60 or lower, in 20 ms PCM frames. A join requires at least 4000 ms of first-file content. The cut leaves 160 ms before resumed speech. The first encoder flushes once and a new encoder handles the rest. The final response still waits for the original SDK settlement and drain checks. The Worker and phone carry an explicit file boundary, byte length and CRC-32. The phone cannot combine batches across that boundary. The watch validates the original bytes after unpacking, checks the written length and starts from the closed first file after receiving at least 1600 ms into a separate tail file. Only COMPLETE may advance the experimental queue. Cancel removes incomplete files, and a completed pair replays from file one.
 
 The watch's normal upload keeps the full local recording and trims only quiet outer packets after Stop. Three hardware tests produced just 0.1 seconds of usable live audio. The directory size stayed near zero and the exact offset probe returned mismatched bytes in the final test. No recording data is staged during capture.
 

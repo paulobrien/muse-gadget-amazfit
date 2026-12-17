@@ -40,6 +40,38 @@ test('prepare only on confirmed Speak and keep Test mic offline',()=>{
   }
 })
 
+test('Fast defaults on, preserves either choice and flags unavailable storage',()=>{
+  let value, fail=false, current
+  const io={erase:()=>true,awake(){},now:()=>0,
+    readFast(){if(fail)throw Error('read');return value},
+    saveFast(enabled){if(fail)throw Error('write');value=enabled;return true}}
+  function reopen(){
+    const app=createSession(io,s=>{current=s})
+    app.open()
+    return app
+  }
+  let app=reopen()
+  assert.equal(current.fast,true)
+  app.toggleFast()
+  assert.equal(value,false)
+  app.close()
+  app=reopen()
+  assert.equal(current.fast,false)
+  app.toggleFast()
+  assert.equal(value,true)
+  app.close()
+  fail=true
+  app=reopen()
+  assert.equal(current.fast,true)
+  app.toggleFast()
+  assert.equal(current.fast,false)
+  assert.equal(current.error,'Setting not saved')
+  fail=false
+  app.toggleFast()
+  assert.equal(current.error,'')
+  app.close()
+})
+
 function rig() {
   let ms = 0, interval = null
   const d = {
@@ -656,13 +688,11 @@ test('only completed downloads can play, including long answers and legacy multi
   }
 })
 
-test('early playback is opt-in, plays the tail once and never promotes a broken or cancelled response',async()=>{
+test('early playback defaults on, plays the tail once and never promotes a broken or cancelled response',async()=>{
   const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
   for(const mode of ['fast','wait','cancel','bad first','bad ending','missing','stop','timeout']) {
     const d=rig(), files=new Map(), telemetry=[]
-    assert.equal(d.state.fast,false)
-    d.app.toggleFast()
     assert.equal(d.state.fast,true)
     d.ready()
     let release, aborts=0
