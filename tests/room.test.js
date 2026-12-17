@@ -111,3 +111,17 @@ test('pending outfit waits for a matching idle clip and never falls back to othe
   assert.equal((await post('avatar',{})).error,'Busy')
   assert.equal(reads,1)
 })
+
+test('private avatar probe reports only readiness and size without a voice turn', async () => {
+  const {room, post} = await setup(true)
+  room.invoke = async (_,args) => {
+    assert.equal(args.portrait,true)
+    return {key:'a'.repeat(64)}
+  }
+  room.env={PACKS:{get:async ()=>null}}
+  assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'clip pending'})
+  room.env.PACKS.get=async ()=>new Response('pack')
+  room.engine=async ()=>({png:'iVBORw0KGgo='})
+  assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'ready',bytes:8})
+  assert.equal(room.lock,false)
+})

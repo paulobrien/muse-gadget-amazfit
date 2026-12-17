@@ -67,6 +67,12 @@ export class Room extends DurableObject {
             return send({status:'restarting'})
           }
         }
+        if (options.avatar === true) {
+          // Exercise the same lookup and conversion without exposing the revision or image.
+          const diagnostic = {avatar:'identity unavailable'}
+          const id = await this.updatePicture(current,null,diagnostic)
+          return send(id ? {avatar:'ready',bytes:this.picture.data.byteLength} : diagnostic)
+        }
         const result = await this.invoke(current,{probe:true})
         return send({status:result.status,registered:result.registered,error:result.error,
           stage:result.stage,reason:result.reason})
@@ -141,18 +147,20 @@ export class Room extends DurableObject {
     return send({id:job.id})
   }
 
-  async updatePicture(current, installed) {
+  async updatePicture(current, installed, diagnostic={}) {
     // Only this VM's canonical image and revision may select a cached clip.
     // Identity lookups never rotate tokens or register another control connection.
     const {key} = await this.invoke(current,{portrait:true})
     if (!keyPattern.test(key)) return null
     const id = await digest('watch-sheet-v1/'+key)
     if (id === installed || (this.picture?.id===id && this.picture.expires>Date.now())) return id
+    diagnostic.avatar='clip pending'
     const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
     if (!file || file.size > 1048576) { await file?.body?.cancel(); return null }
     const data = new Uint8Array(await file.arrayBuffer())
     let raw=''
     for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
+    diagnostic.avatar='conversion failed'
     const {png} = await this.engine({key,idle:btoa(raw)})
     if (!png || png.length>1600000 || !png.startsWith('iVBOR')) return null
     const picture = {id, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}

@@ -81,3 +81,11 @@ Deploy the matching Worker and version 6 container together. This requires the e
 Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
 
 The Worker reads the matching v2 clip-0.mav only when needed. The engine validates the idle pack and checksums, then samples the H.264 stream with the bundled FFmpeg executable into a PNG sheet. GET /portrait requires the linked bearer and the matching watch revision header. The Worker keeps the converted image in memory for up to five minutes. Watch refreshes can wake the container and incur usage. Device storage retains the last animation even if the Cloudflare object later expires.
+
+To test a deployment without placing a voice call, run the following in the project root while the relay is idle.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{'avatar':True}))"
+```
+
+The authenticated check returns only an avatar status and, when ready, the converted PNG size. A pending clip means the matching idle pack is missing. The check does not download the portrait to the PC or change the approved phone. Watch transfer and display still require a physical test.
