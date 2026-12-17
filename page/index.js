@@ -45,7 +45,7 @@ import { watchPortrait } from '../lib/outfit'
 let session, render, stopSync
 Page(BasePage({
   build() {
-    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic())
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),

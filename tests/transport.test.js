@@ -57,7 +57,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   settingsStorage.getItem = () => savedKey
   settingsStorage.setItem = (_,key) => { savedKey = key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
-  let recording=audio, opened=0, closed=0
+  let recording=audio, opened=0, closed=0, plays=0, players=0, turns=0
   const sample = Buffer.from(audio).reverse()
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
   let ms = 0
@@ -93,6 +93,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
       if (url.endsWith('/turn')) {
         ms += 700
+        turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
       }
@@ -179,6 +180,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/media': {
       id: { RECORDER: 1, PLAYER: 2 }, codec: { OPUS: 1 },
       create(id) {
+        if (id===2) players++
         const callbacks = new EventEmitter()
         return {
           addEventListener: callbacks.on.bind(callbacks),
@@ -189,7 +191,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
           prepare() { callbacks.emit('prepare', true) },
           start() {
             if (id === 1) callbacks.emit('start', true)
-            else { callbacks.emit('complete'); events.emit('played') }
+            else { plays++; callbacks.emit('complete'); events.emit('played') }
           },
           stop() {
             if (id === 1) files.set('mic-check.opus', recording.buffer)
@@ -232,9 +234,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(sends,0)
     for (let i=0;i<60 && lights()[0].includes('tap');i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.ok(lights()[0].includes('calm'))
-    tap('Record')
+    tap('Test mic')
     assert.ok(lights()[0].includes('listen'))
-    assert.ok(shown().includes('Listening'))
+    assert.ok(shown().includes('Mic test'))
     timer()
     tap('Stop')
     timer()
@@ -267,10 +269,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse ready')
     tap('Record')
     timer()
-    tap('Stop')
+    tap('Stop & send')
     timer()
     assert.equal(uploaded,undefined)
-    tap('Ask Muse')
     assert.ok(lights()[0].includes('think'))
     await waitFor('Muse reply')
     assert.deepEqual(uploaded,Buffer.from(audio))
@@ -279,22 +280,31 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(shown().includes('5.7s total   Relay 3.5s'), shown().join(', '))
     assert.equal(played,'data://muse-reply.opus')
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
+    const before={plays,players,sends}
+    for (let i=1;i<=3;i++){
+      tap('Play reply')
+      assert.equal(plays,before.plays+i)
+      assert.equal(players,before.players)
+      assert.equal(played,'data://muse-reply.opus')
+      assert.equal(sends,before.sends)
+      assert.equal(turns,1)
+    }
     tap('Delete')
     assert.equal(files.size,0)
     assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
     // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
     recording=Uint8Array.from({length:128001},(_,i)=>(i*31)%251)
     tap('Record')
-    assert.ok(shown().includes('30 second limit'))
+    assert.ok(shown().includes('0.0s / 30s'))
     ms+=29900
     timer()
     assert.ok(shown().includes('Listening'))
     ms+=100
     timer()
     timer()
-    assert.ok(shown().includes('Clip ready  30.0s'),shown().join(', '))
-    tap('Ask Muse')
+    assert.ok(lights()[0].includes('think'))
     await waitFor('Muse reply')
+    assert.equal(turns,2)
     assert.deepEqual(uploaded,Buffer.from(recording))
     assert.equal(opened,Math.ceil(recording.length/1950))
     assert.equal(closed,opened)

@@ -38,7 +38,7 @@ function rig() {
       for (let t = 0; t < amount; t += 100) { ms += 100; if (interval) interval() }
     },
     active: () => !!interval,
-    start() { d.app.main(); d.rec.emit('START', true) },
+    start() { d.app.testMic(); d.rec.emit('START', true) },
     ready() {
       d.start()
       d.advance(1800)
@@ -250,7 +250,7 @@ test('a failed stop keeps the original handle for retry instead of opening a sec
 test('simple recorder without status or events relies on a non-empty, stable file', () => {
   const d = rig()
   d.recorder = () => (d.rec = { ...device(), event: undefined, state: undefined })
-  d.app.main()
+  d.app.testMic()
   assert.equal(d.state.phase, 'recording')
   d.advance(700)
   d.app.main()
@@ -265,7 +265,7 @@ test('simple recorder without status or events relies on a non-empty, stable fil
 test('when event registration fails the recorder status still confirms capture', () => {
   const d = rig()
   d.recorder = () => (d.rec = { ...device(), addEventListener() { throw Error() } })
-  d.app.main()
+  d.app.testMic()
   assert.equal(d.state.phase, 'arming')
   d.rec.status = 1
   d.advance(100)
@@ -435,4 +435,61 @@ test('Ask Muse shows elapsed time during connection and clears on cancel', () =>
   assert.equal(d.state.phase, 'ready')
   assert.equal(d.state.timing, null)
   assert.equal(d.state.elapsedMs, 0)
+})
+
+test('cancelling a live recording discards it without sending even on a late STOP', () => {
+  const d = rig()
+  let requests=0
+  d.request = () => { requests++ }
+  d.app.main()
+  d.rec.emit('START',true)
+  d.advance(900)
+  d.file=7000
+  d.app.remove()
+  d.rec.emit('STOP')
+  d.advance(500)
+  assert.equal(requests,0)
+  assert.equal(d.state.phase,'idle')
+  assert.equal(d.file,0)
+})
+
+test('one automatic attempt per stable clip and no resend after a link failure', async () => {
+  const d = rig()
+  let calls=0
+  d.request = async () => { calls++;return {error:'Link lost'} }
+  d.app.main()
+  d.rec.emit('START',true)
+  d.advance(1000)
+  d.app.main()
+  d.file=120
+  d.rec.emit('STOP')
+  d.file=3000
+  d.advance(100)
+  assert.equal(calls,0)
+  d.advance(100)
+  await flush()
+  d.rec.emit('STOP')
+  d.advance(500)
+  assert.equal(calls,1)
+  assert.equal(d.state.error,'Link lost')
+  assert.equal(d.state.phase,'ready')
+})
+
+test('a stopped decoder can be reused and a failed re-prepare retries once locally', () => {
+  const d=rig()
+  d.ready()
+  d.app.main()
+  const first=d.play
+  first.emit('PREPARE',true)
+  first.emit('COMPLETE')
+  d.app.main()
+  assert.equal(d.play,first)
+  first.emit('PREPARE',false)
+  assert.notEqual(d.play,first)
+  first.emit('COMPLETE')
+  assert.equal(d.state.phase,'loading')
+  d.play.emit('PREPARE',true)
+  assert.equal(d.play.starts,1)
+  d.play.emit('COMPLETE')
+  assert.equal(d.state.phase,'ready')
 })
