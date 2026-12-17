@@ -426,3 +426,24 @@ test('the public Worker denies a phone token access to timing history',async()=>
   assert.equal((await worker.namespace.default.fetch(request(env.ADMIN),env)).status,200)
   assert.deepEqual(calls,['watch'])
 })
+
+test('direct portrait uses only the paired identity on an R2 miss, caches the sheet and hides metadata', async () => {
+  const {room,post} = await setup(true)
+  const key='5'.repeat(64)
+  let downloads=0
+  room.env={PACKS:{get:async ()=>null}}
+  room.invoke=async (_,args)=>{
+    assert.equal(args.portrait,true)
+    if(!args.idleKey) return {key}
+    assert.equal(args.idleKey,key)
+    assert.equal(args.edge,224)
+    downloads++
+    return {edge:224,feather:14,sideFrames:0,png:'iVBORw0KGgo=',palette:'ff0000aabbcc',sourceWidth:512,sourceHeight:512}
+  }
+  const reply=await post('avatar',{edge:224,theme:true,idleKey:'a'.repeat(64)})
+  assert.deepEqual(Object.keys(reply).sort(),['edge','palette','revision'])
+  assert.equal(reply.palette,'ff0000aabbcc')
+  assert.match(reply.revision,/^[0-9a-f]{64}$/)
+  assert.equal((await post('admin/probe',{avatar:true,edge:224})).sourceWidth,512)
+  assert.equal(downloads,1)
+})

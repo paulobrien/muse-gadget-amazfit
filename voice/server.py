@@ -14,7 +14,7 @@ from musegadget import __version__, muse_api, server_hosts, tls
 from musegadget.link_client import DeviceDescription, LinkSession
 from musegadget.voice_call import (VoiceCall, FRAME_BYTES, Working, ResponseStarted,
                                    ResponseDone, PlaybackFlushed, InputSuppressed, pcm_rms)
-from portrait import read_key, sheet
+from portrait import read_key, sheet, fetch_idle, from_movie
 from delivery import Delivery
 from audio import decode, encode, encoder
 
@@ -429,6 +429,8 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
         await link.wait_transport_ready(15)
         metrics['transportMs'] = elapsed(connecting)
         if portrait:
+            if isinstance(portrait, str):
+                return await fetch_idle(link, portrait)
             return {'key': await read_key(link)}
         if register:
             stage = 'register'
@@ -487,7 +489,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':19}
+        return {'version':20}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
@@ -527,7 +529,16 @@ def turn(payload, emit=None):
         return {'error': 'Check Muse VM'}
     try:
         if portrait:
-            return asyncio.run(ask(d, matches[0], None, portrait=True))
+            key = payload.get('idleKey')
+            result = asyncio.run(ask(d, matches[0], None, portrait=key or True))
+            if 'movie' not in result:
+                return result
+            try:
+                return from_movie(result['movie'], key, payload.get('edge',176))
+            except subprocess.TimeoutExpired:
+                return {'error': 'Portrait timeout'}
+            except (ValueError, OSError, subprocess.CalledProcessError):
+                return {'error': 'Invalid portrait'}
         speed = payload.get('inputSpeed', 1) if pcm is not None else 1
         if type(speed) is not int or speed not in INPUT_SPEEDS:
             return {'error': 'Invalid input speed'}

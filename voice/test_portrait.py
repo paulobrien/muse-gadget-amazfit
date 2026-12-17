@@ -7,7 +7,7 @@ import unittest
 import zlib
 from unittest.mock import AsyncMock, Mock, patch
 
-from portrait import accent_pair, get_ffmpeg_exe, idle, read_key, sheet, source_key
+from portrait import download, fetch_idle, from_movie, accent_pair, get_ffmpeg_exe, idle, read_key, sheet, source_key
 
 PATH = '/api/gadget/identity/avatar?file=coat'
 KEY = hashlib.sha256(PATH.encode()+b'\x00'+b'1234').hexdigest()
@@ -35,6 +35,59 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(source_key(response),KEY)
         response['result']['avatar']['image']['light']='https://example.invalid/'
         self.assertIsNone(source_key(response))
+
+    async def test_gadget_binary_stream(self):
+        link = Mock()
+        link._streams = {}
+        link._transport.encrypt_http_request.return_value = Mock(stream_id=42)
+        movie = b'1234ftypabcdefgh'
+        async def send(begin):
+            begin()
+            stream = link._streams[42]
+            stream.on_frame(Mock(kind='response',value=Mock(status=200,headers=[],body=movie[:6],end_body=False)))
+            stream.on_frame(Mock(kind='body',value=Mock(data=movie[6:],end_body=True)))
+        link._send_complete = send
+        self.assertEqual(await download(link, PATH), movie)
+        self.assertEqual(link._transport.encrypt_http_request.call_args.kwargs['service'], 'gadget')
+        self.assertEqual(link._streams, {})
+        movie = b'malformed'
+        self.assertIsNone(await download(link, PATH))
+        movie = b'1234ftyp'+bytes(2097152)
+        with self.assertRaises(BufferError):
+            await download(link, PATH)
+        self.assertEqual(link._streams, {})
+
+    async def test_direct_requires_current_idle_before_and_after(self):
+        item = dict(light=PATH+'&clip=idle')
+        response = dict(ok=True, result=dict(avatar=dict(image=dict(light=PATH),
+                        video_variants=dict(idle=item)), updated_ms=1234))
+        link = Mock()
+        link.request = AsyncMock(return_value=dict(ok=True, response=response))
+        with patch('portrait.download', new_callable=AsyncMock, return_value=b'video') as get:
+            self.assertEqual(await fetch_idle(link, '0'*64), {'error':'No idle clip'})
+            for bad in ['https://invalid.example', PATH+'#url', PATH+'\r\nother']:
+                item['light'] = bad
+                self.assertEqual(await fetch_idle(link, KEY), {'error':'No idle clip'})
+            get.assert_not_called()
+            item['light'] = PATH+'&clip=idle'
+            self.assertEqual(await fetch_idle(link, KEY), {'movie':b'video'})
+            link.request.side_effect = [dict(ok=True,response=response),dict(ok=False)]
+            self.assertEqual(await fetch_idle(link, KEY), {'error':'Outfit changed'})
+
+    def test_direct_matte_and_native_watch_resolution(self):
+        src = subprocess.check_output([get_ffmpeg_exe(),'-v','error','-f','lavfi','-i',
+            'color=white:size=512x512:rate=16,drawbox=x=85:y=116:w=300:h=396:color=red:t=fill',
+            '-frames:v','48','-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])
+        for size in (224,176):
+            picture = from_movie(src, KEY, size)
+            self.assertEqual((picture['sourceWidth'],picture['sourceHeight']), (512,512))
+            self.assertIn('palette',picture)
+            png = base64.b64decode(picture['png'])
+            self.assertEqual(struct.unpack_from('>II',png,16), (size*3,size*4))
+            rgb = subprocess.check_output([get_ffmpeg_exe(),'-v','error','-i','pipe:0',
+                '-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1'],input=png)
+            self.assertEqual(rgb[(size*3*30+30)*3:(size*3*30+30)*3+3],bytes(3))
+            self.assertGreater(rgb[(size*3*100+100)*3],200)
 
     def test_margin_on_every_pose(self):
         data = fixture()

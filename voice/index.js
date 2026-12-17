@@ -111,7 +111,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 19) {
+          if ((await this.engine({health:true})).version !== 20) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -135,6 +135,7 @@ export class Room extends DurableObject {
           const pic = edge===224 ? this.largePicture : this.picture
           return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,
             ...(edge===224 ? {edge,feather:pic.feather,sideFrames:pic.sideFrames} : {}),
+            ...(pic.sourceWidth ? {sourceWidth:pic.sourceWidth,sourceHeight:pic.sourceHeight} : {}),
             ...(options.theme ? {theme:!!pic.palette} : {})} : diagnostic)
         }
         const result = await this.invoke(current,{probe:true})
@@ -279,18 +280,29 @@ export class Room extends DurableObject {
     if (id === installed || (!fresh && this[slot]?.id===id && this[slot].expires>Date.now())) return id
     diagnostic.avatar='clip pending'
     const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
-    if (!file || file.size > 1048576) { await file?.body?.cancel(); return null }
-    const data = new Uint8Array(await file.arrayBuffer())
-    let raw=''
-    for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
-    diagnostic.avatar='conversion failed'
-    const {png,palette,edge:actual,feather,sideFrames,error} = await this.engine({key,idle:btoa(raw),edge})
+    let result
+    if (!file) {
+      // Only the authenticated VM identity can choose this source. Recheck
+      // the exact revision on the same connection before and after download.
+      result = await this.invoke(current,{portrait:true,idleKey:key,edge})
+      if (result.error==='No idle clip') diagnostic.avatar='Muse rendering'
+      if (result.error==='Clip unavailable') diagnostic.avatar='download unavailable'
+      if (result.error==='Outfit changed') diagnostic.avatar='revision changed'
+    } else {
+      if (file.size > 1048576) { await file.body?.cancel(); return null }
+      const data = new Uint8Array(await file.arrayBuffer())
+      let raw=''
+      for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
+      diagnostic.avatar='conversion failed'
+      result = await this.engine({key,idle:btoa(raw),edge})
+    }
+    const {png,palette,edge:actual,feather,sideFrames,error,sourceWidth,sourceHeight} = result
     if (error==='Portrait timeout') diagnostic.avatar='conversion timed out'
     if (error==='Invalid portrait') diagnostic.avatar='invalid clip'
     // Never cache a hard-edged sheet under the new revision during rollout.
     if (edge===224 && (actual!==edge || feather!==14)) return null
     if (!png || png.length>(edge===224 ? 2500000 : 1600000) || !png.startsWith('iVBOR')) return null
-    const picture = {id, feather, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    const picture = {id, sourceWidth, sourceHeight, feather, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
     this[slot]=picture
     setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
     return id

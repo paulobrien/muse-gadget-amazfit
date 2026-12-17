@@ -1,5 +1,7 @@
 """Read a pinned gadget identity and convert a single cached idle clip in memory."""
 from imageio_ffmpeg import get_ffmpeg_exe
+import asyncio
+import os
 import base64
 import colorsys
 import hashlib
@@ -27,12 +29,116 @@ def source_key(response):
     return None
 
 
-async def read_key(link):
+async def identity(link):
     reply = await link.request('GET', '/api/gadget/identity', headers=link._http_headers(),
                                timeout=6, service='gadget')
     if reply.get('ok'):
-        return source_key(reply.get('response') or {})
+        return reply.get('response') or {}
+    return {}
+
+
+async def read_key(link):
+    return source_key(await identity(link))
+
+
+def idle_path(response, key):
+    if not key or source_key(response) != key:
+        return None
+    avatar = response['result']['avatar']
+    variants = avatar.get('video_variants') or {}
+    item = variants.get('idle') or {}
+    for kind in ('light', 'dark'):
+        path = item.get(kind)
+        if (isinstance(path, str) and len(path) < 512 and
+                re.fullmatch(r'/api/gadget/identity/avatar\?[!-~]+', path) and
+                not any(c in path for c in ('#', '"', '\\'))):
+            return path
     return None
+
+
+async def download(link, path):
+    # The pinned SDK's stream_http routes to daemon. Use its bounded response
+    # reader with the same gadget service and headers as the identity request.
+    from musegadget.link_client import HttpStream
+    limit = 2 * 1024 * 1024
+    stream = HttpStream(limit)
+    sid = None
+
+    def begin():
+        nonlocal sid
+        req = link._transport.encrypt_http_request('GET', path, service='gadget',
+                                                   headers=link._http_headers())
+        sid = req.stream_id
+        link._streams[sid] = stream
+        return req
+
+    try:
+        async with asyncio.timeout(15):
+            await link._send_complete(begin)
+            await stream.ready
+            if stream.status != 200:
+                return None
+            data = bytearray()
+            async for chunk in stream:
+                if len(data)+len(chunk) > limit:
+                    return None
+                data.extend(chunk)
+            return data if data[4:8] == b'ftyp' else None
+    finally:
+        if sid is not None:
+            link._streams.pop(sid, None)
+            if not stream.ended and not stream.reset_requested:
+                try:
+                    await asyncio.wait_for(link._send_complete(lambda: link._transport.encrypt_reset(
+                        sid, service='gadget', reason='portrait closed')), 1)
+                except Exception:
+                    pass
+        stream.close()
+
+
+async def fetch_idle(link, key):
+    path = idle_path(await identity(link), key)
+    if not path:
+        return {'error': 'No idle clip'}
+    movie = await download(link, path)
+    if not movie:
+        return {'error': 'Clip unavailable'}
+    if idle_path(await identity(link), key) != path:
+        return {'error': 'Outfit changed'}
+    return {'movie': movie}
+
+
+def from_movie(movie, key, edge):
+    # A seekable anonymous descriptor handles MP4 indexes at either end.
+    # Only this descriptor is accessible to the demuxer. Never follow a URL.
+    ff = [get_ffmpeg_exe(), '-v','error','-nostdin','-threads','1','-filter_threads','1']
+    raw = ['-frames:v','12','-pix_fmt','rgb24','-f','rawvideo','pipe:1']
+    with os.fdopen(os.memfd_create('idle'), 'w+b') as src:
+        src.write(movie)
+        src.seek(0)
+        cmd = ff + ['-hide_banner','-v','info','-protocol_whitelist','fd','-f','mov','-enable_drefs','0','-max_pixels','4194304',
+                    '-fd',str(src.fileno()),'-i','fd:', '-map','0:v:0','-an','-sn','-dn',
+                    '-vf','fps=4,scale=480:480:force_original_aspect_ratio=decrease,'
+                    'pad=480:480:(ow-iw)/2:(oh-ih)/2:white'] + raw
+        decoded = subprocess.run(cmd, pass_fds=(src.fileno(),), timeout=8,
+                                 check=True, capture_output=True)
+        frames = decoded.stdout
+        dims = re.search(rb'Video:.*? (\d{2,5})x(\d{2,5})\b', decoded.stderr.split(b'Stream mapping:')[0])
+    count, tail = divmod(len(frames), 480*480*3)
+    if tail or count < 3:
+        raise ValueError('Short idle')
+    frames = (frames * ((11+count)//count))[:12*480*480*3]
+    matted = subprocess.check_output(['/app/matte'], input=frames, timeout=4)
+    side = 212 if edge == 224 else 176
+    pixels = subprocess.check_output(ff + ['-protocol_whitelist','pipe','-f','rawvideo','-pix_fmt','rgb24',
+                                    '-s','480x480','-i','pipe:0','-vf',f'scale={side}:{side}'] + raw,
+                                    input=matted, stderr=subprocess.DEVNULL, timeout=4)
+    if len(pixels) != 12*side*side*3:
+        raise ValueError('Missing poses')
+    result = render_sheet(pixels, 12, edge, ['-f','rawvideo','-pix_fmt','rgb24','-s',f'{side}x{side}'])
+    if dims:
+        result.update(sourceWidth=int(dims[1]), sourceHeight=int(dims[2]))
+    return result
 
 
 def idle(data, key):
@@ -109,11 +215,17 @@ def sheet(data, key, edge=176):
     if edge not in (176, 224):
         raise ValueError('Invalid cell size')
     stream, count = idle(data, key)
+    return render_sheet(stream, count, edge, ['-f','h264'])
+
+
+def render_sheet(stream, count, edge, source):
+    if edge not in (176, 224):
+        raise ValueError('Invalid cell size')
     step = min(4, count//12)
     # Pad each complete pose before tiling so a neighbour can't bleed into it.
     layout = watch_layout() if edge == 224 else 'scale=176:176'
     command = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
-               '-protocol_whitelist','pipe','-max_pixels','36864','-f','h264','-i','pipe:0',
+               '-protocol_whitelist','pipe','-max_pixels','44944',*source,'-i','pipe:0',
                '-an','-vf',f"select='not(mod(n,{step}))',{layout},tile=3x4",
                '-frames:v','1','-c:v','png','-pix_fmt','rgb24','-f','image2pipe','pipe:1']
     raw = subprocess.run(command,input=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
@@ -126,7 +238,7 @@ def sheet(data, key, edge=176):
         result['feather'] = FEATHER
     try:
         sample = command[:command.index('-vf')] + [
-            '-vf', f"select='not(mod(n,{step}))'" + ('' if edge == 224 else ',scale=24:24'),
+            '-vf', f"select='not(mod(n,{step}))'" + (',scale=192:192' if edge == 224 else ',scale=24:24'),
             '-frames:v','12','-pix_fmt','rgb24','-f','rawvideo','pipe:1']
         rgb = subprocess.run(sample, input=stream, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, check=True, timeout=4).stdout

@@ -8,3 +8,4 @@
 !.sdk/linux/src/musegadget/*.py
 
 !portrait.py
+!matte.c
