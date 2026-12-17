@@ -1,20 +1,30 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.20 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and downloads the full reply before playback, with no fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.21 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and downloads the full reply before playback, with no fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
-## Auto stop in 0.4.20
+## Auto stop in 0.4.21
 
 Tap **Speak** to record a Muse question, or **Test mic** to try detection locally. Each take starts with **Auto on**. Talk normally and pause for about two seconds. Tap **Auto on** to switch it off for the current take. **Stop & send** or **Stop** still ends recording immediately. **Cancel** discards the take. At 30 seconds the watch stops even in manual mode.
 
 The detector reads complete Opus packets locally every 200 ms. It uses [Opus activity flags](https://www.rfc-editor.org/rfc/rfc6716.html#section-4.2.3) in supported single-frame mono SILK or hybrid packets. It needs at least 320 ms of activity and 1.6 seconds of subsequent quiet. A long pause can finish a question early and noise can keep it open. Audio stays on the watch until recording has finished and the file has stabilised.
 
-The [Zepp recorder](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/Recorder/) writes to a file. When the directory entry stops growing the app tries a bounded read-only [positioned read](https://docs.zepp.com/docs/reference/device-app-api/newAPI/fs/readSync/). Firmware may still lock or buffer recordings. A missing packet is never interpreted as silence. If live data remains unavailable or the packet format is unsupported, the heading gives a reason, the toggle changes to **Auto off** and the manual controls remain available. Tap **Auto off** to retry.
+The [Zepp recorder](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/Recorder/) writes to a file. When the directory entry stops growing the app tries a bounded read-only [positioned read](https://docs.zepp.com/docs/reference/device-app-api/newAPI/fs/readSync/). Firmware may still lock or buffer recordings. A missing packet is never interpreted as silence. Temporary failures show a waiting message. An unsupported packet format switches Auto off. Manual controls remain available. Tap **Auto off** to retry.
 
 Both progress arcs appear above the built-in and downloaded portraits. Sparkles stay behind them.
 
+### Live microphone check
+
+For the recording side of the [streaming investigation](docs/streaming.md), tap **Test mic**. Speak a sentence, pause, and tap **Stop** after 8 to 10 seconds if Auto has not stopped already. The heading stays on screen.
+
+- **Live 3.4s • 9 reads**, for example, means the app first saw data 3.4 seconds into the recording and saw new bytes on nine reads. A single burst does not prove continuous access.
+- **No access while live**, **Live read failed** or **No live bytes** means the live reader did not obtain usable data on this take. The file can still play after stopping.
+- A packet format message means the detector saw data it cannot safely interpret. **No live check** means no probe completed.
+
+After 2.4 seconds without data the app retries once per second until Stop or the recording limit. The diagnostic stays local. No recording or diagnostic goes to the phone during Test mic unless you subsequently choose to send the clip.
+
 ## Downloading and playing replies
 
-Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.20 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. The watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
+Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.21 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. The watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
 
 **Muse speaking** appears after the player confirms playback. **Play reply** uses the same complete file from the beginning without contacting Muse. If a reply goes silent, compare the time it goes silent on the first play and on replay. The watch can detect some stalled player events but cannot tell whether its speaker is producing sound.
 
@@ -103,7 +113,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.20.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.21.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 

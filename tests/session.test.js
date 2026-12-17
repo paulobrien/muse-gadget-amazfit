@@ -695,9 +695,9 @@ test('locked, stale, invalid, stereo, multi-frame and CELT inputs never auto-sto
       feed(false,2400,typeof input==='number'?input:104)
     }
     assert.equal(d.rec.stops,0)
-    assert.equal(d.state.autoEnabled,false)
-    const reason={late:'file stalled',locked:'file locked',unreadable:'read failed',bad:'packet size'}
-    assert.equal(d.state.auto,'Stop • '+(reason[input] || 'Opus mode'))
+    const issue={late:'stalled',locked:'locked',unreadable:'read failed'}[input]
+    assert.equal(d.state.autoEnabled,!!issue)
+    assert.equal(d.state.auto,issue ? 'Waiting • '+issue : 'Stop • '+(input==='bad'?'packet size':'Opus mode'))
     d.app.main()
     assert.equal(d.rec.stops,1)
   }
@@ -714,15 +714,15 @@ test('disabling Auto or cancelling never submits a recording',()=>{
   assert.equal(d.file,0)
 })
 
-test('normal speech starts in Auto, locked files fall back and a new take resets Auto',()=>{
+test('normal speech starts in Auto, empty files keep probing and a new take resets Auto',()=>{
   const d=rig()
   d.app.main()
   d.rec.emit('START',true)
   assert.equal(d.state.localOnly,false)
   assert.equal(d.state.autoEnabled,true)
   d.advance(2800)
-  assert.equal(d.state.auto,'Stop • no live data')
-  assert.equal(d.state.autoEnabled,false)
+  assert.equal(d.state.auto,'Waiting • empty')
+  assert.equal(d.state.autoEnabled,true)
   assert.equal(d.rec.stops,0)
   d.app.remove()
   d.app.main()
@@ -763,4 +763,49 @@ test('Auto reads a growing file even when its directory entry shows zero bytes',
   d.rec.emit('STOP')
   d.advance(200)
   assert.equal(d.state.phase,'ready')
+})
+
+test('late first flush recovers after 2.4 s, Test mic preserves the pre-stop diagnostic',()=>{
+  const d=rig(), data=[]
+  d.peekRecording=(at,n)=>Uint8Array.from(data.slice(at,at+n))
+  d.start()
+  d.advance(3000)
+  assert.equal(d.state.auto,'Waiting • empty')
+  for (let i=0;i<26;i++) {
+    const frames=i===0?155:5
+    for(let j=0;j<frames;j++) data.push(0,0,0,3,0,0,0,0,104,i<10?128:0,0)
+    d.advance(100)
+  }
+  assert.equal(d.rec.stops,1)
+  d.file=data.length
+  d.rec.emit('STOP')
+  d.advance(200)
+  assert.equal(d.state.phase,'ready')
+  assert.match(d.state.micInfo,/^Live 3\.4s • \d+ reads$/)
+})
+
+test('empty, failed and unavailable live files remain manual until stop, no diagnostic leaks to next turn',()=>{
+  for (const outcome of ['No live bytes','Live read failed','No access while live']) {
+    const d=rig()
+    let probes=0
+    d.peekRecording=()=>{
+      probes++
+      if(outcome==='Live read failed') throw Error('Live read failed')
+      if(outcome==='No access while live') throw Error('Recording unavailable')
+      return new Uint8Array(0)
+    }
+    d.start()
+    d.advance(9000)
+    assert.ok(probes>12 && probes<23)
+    assert.equal(d.rec.stops,0)
+    d.app.main()
+    d.file=3000
+    d.rec.emit('STOP')
+    d.advance(100)
+    assert.equal(d.state.micInfo,outcome)
+    d.app.remove()
+    d.start()
+    assert.equal(d.state.micInfo,'')
+    d.app.close()
+  }
 })
