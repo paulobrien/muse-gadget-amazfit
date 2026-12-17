@@ -45,6 +45,32 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 - The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
 - The live synthetic test returned 3960 ms of Opus audio. The separate hardware test confirmed playback on the Active 3 Premium, with the relay reporting `reply`. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
 
+## Private timing report
+
+From the project root on the paired Windows PC, use the local admin credentials already installed by the deployment script.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B voice/metrics.py
+.local/pair-venv/Scripts/python.exe -B voice/metrics.py --days 7 --recent 10
+```
+
+Use `--recent 0` to suppress individual rows. The command reads `POST /admin/metrics` over HTTPS and prints a summary without saving a local copy. Only the admin key can retrieve history. Reading it does not wake the voice container or make a Muse call.
+
+The Room stores the latest 500 admitted turns from the last 30 days, whichever is fewer. SQL rows contain the UTC completion minute, outcome (reply, failed or cancelled), durations, rates, frame counts and status flags. The table excludes audio, transcripts, credentials, phone identifiers, job IDs and error messages. The active history is pruned on writes and reads. A Durable Object alarm also clears old rows during inactivity. This limit applies to the active table. Earlier turns cannot be reconstructed from the history.
+
+Muse 0.4.18 submits watch timings through the linked phone after the player confirms startup. The relay accepts one update for the last delivered reply for up to three minutes using an in-memory receipt. Replay does not send another measurement. A dropped connection, relay restart, old client or failure to start playback can leave a relay row without watch data. A relay reply alone does not verify audible playback.
+
+### Reading the report
+
+The median and nearest-rank 90th percentile use only the available samples for each line. The summary measures successful replies and counts failures and cancellations separately. Avoid interpreting a small sample's p90 as a trend.
+
+- **Start** in recent rows is the wait from sending a saved question to player startup. **Saved** is the watch's Total. Both exclude recording time. Startup is the player event, not an acoustic measurement.
+- The watch measures setup and upload, the wait from upload acknowledgement to first data, the interval until the complete file is saved, and player startup. The third interval can include more speech generation as well as Bluetooth transfer.
+- **Relay** overlaps the watch timeline. Do not add it to the watch times. Time outside the engine can include container startup, retries and network overhead. Compare new and reused control connections with similar question and answer lengths. Final poll lag indicates how long the last response waited for collection, before the phone finished delivering it. The final delivery lower bound subtracts the upload interval and the relay job time through final collection from Total, with a floor of zero. This underestimates the remaining phone, Bluetooth and file-write delay by the time the upload acknowledgement took to reach the watch.
+- The watch rates are decimal kB/s. They describe the app's audio payload, including the effect of acknowledgements and excluding measured phone waits for Cloudflare.
+
+Run `npm test` with Node 24 for the synthetic transfer and SQLite retention tests and `.local/pair-venv/Scripts/python.exe -B voice/test_metrics.py` for the report tests.
+
 ## Reply latency
 
 The timing measurements below used the 0.3.0 watch and phone. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The original measurements used normal speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.

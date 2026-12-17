@@ -1,3 +1,4 @@
+import { TurnHistory } from './history.js'
 import { Container, getContainer } from '@cloudflare/containers'
 import { DurableObject } from 'cloudflare:workers'
 import { random, digest, vault } from './vault.js'
@@ -17,8 +18,8 @@ const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /
 // Relay deployment setting only. A phone cannot override the input speed.
 const inputSpeed = 64
 const maxQuestion = 288 * 1024 / 3 * 4 // base64 bytes
-const appPaths = ['/status','/turn','/result','/avatar','/portrait']
-const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
+const appPaths = ['/timing','/status','/turn','/result','/avatar','/portrait']
+const adminPaths = ['/admin/metrics','/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
 const busy = () => send({error:'Busy'},409)
 
 export default {
@@ -77,10 +78,25 @@ export async function readTurn(response,onClip) {
 export class Room extends DurableObject {
   job = null
   lock = false
+  metrics() {
+    if (!this.history) this.history=new TurnHistory(this.ctx.storage)
+    return this.history
+  }
+  async alarm() {
+    const history=this.metrics()
+    history.prune()
+    await history.schedule()
+  }
   async fetch(req) {
     const path = pathOf(req)
     const store = this.ctx.storage
     const current = await store.get('device')
+    if (path === '/admin/metrics') {
+      const history=this.metrics()
+      const report=history.list()
+      await history.schedule()
+      return send(report)
+    }
     if (path === '/admin/check') {
       const phone = await store.get('phone')
       // The short code becomes a full hash only when the approved phone reconnects.
@@ -150,6 +166,16 @@ export class Room extends DurableObject {
     const fingerprint = await digest(token(req))
     const code = fingerprint.slice(0,12)
     const allowed = await store.get('phone')
+    if (path === '/timing') {
+      // The current phone can only complete its own most recently delivered
+      // result once. The association lives in memory and never enters SQL.
+      const receipt=this.receipt
+      if (!current || allowed!==fingerprint || !receipt || receipt.user!==fingerprint ||
+          receipt.job!==body.id || receipt.until<=Date.now()) return reject()
+      const ok=this.metrics().attach(receipt.seq,body,receipt.servedMs)
+      if (ok) this.receipt=null
+      return send({ok})
+    }
     if (path === '/avatar' || path === '/portrait') {
       // Never authorise an image from a short link code. The client cannot choose an R2 key.
       if (!current || allowed !== fingerprint) return reject()
@@ -191,6 +217,7 @@ export class Room extends DurableObject {
         return send({error:'Reply expired'})
       if (body.cancel===true && job.stream) {
         this.job=null
+        job.cancelled=true
         job.clips.length=0
         clearTimeout(job.expiry)
         if (job.abort) job.abort()
@@ -222,6 +249,10 @@ export class Room extends DurableObject {
       }
       this.job = null
       clearTimeout(job.expiry)
+      if (job.seq && job.result.audio) {
+        this.receipt={user:fingerprint,job:job.id,seq:job.seq,until:Date.now()+180000,
+          servedMs:Date.now()-job.startedAt}
+      }
       return send(job.result)
     }
     if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
@@ -347,6 +378,12 @@ export class Room extends DurableObject {
       if (job.wake) job.wake()
       job.abort=null
       if (this.job===job) this.expire(job)
+      // A telemetry failure must never prevent delivery of the reply.
+      try {
+        const history=this.metrics()
+        job.seq=history.record(job,this.last)
+        this.ctx.waitUntil(history.schedule().catch(()=>{}))
+      } catch (_) { /* best effort */ }
     }
   }
 }

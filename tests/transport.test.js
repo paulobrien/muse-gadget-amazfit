@@ -65,6 +65,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     frame.writeUInt32BE(45)
     return frame
   }))
+  const telemetry=[]
   let checks=0
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
   let ms = 0
@@ -107,6 +108,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         assert.equal(JSON.parse(body).edge,224)
         assert.equal(JSON.parse(body).revision,'')
         return {body:{revision,edge:224,palette:'ff99aa94ecff'}}
+      }
+      if (url.endsWith('/timing')) {
+        telemetry.push(JSON.parse(body))
+        if (turns===4) throw Error('simulated missing metrics service')
+        return {body:{ok:true}}
       }
       if (url.endsWith('/status')) {
         checks++
@@ -403,6 +409,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(shown().includes('5.5s total   Relay 3.5s'), shown().join(', '))
     assert.equal(played,'data://muse-reply.opus')
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
+    for (let i=0;i<100 && !telemetry.length;i++) await new Promise(resolve=>setTimeout(resolve,3))
+    assert.equal(telemetry.length,1)
+    assert.deepEqual(Object.keys(telemetry[0]).sort(),['down','firstDataMs','id','startMs','totalMs','up','uploadMs'])
+    assert.equal(telemetry[0].totalMs,5500)
+    assert.ok(telemetry[0].uploadMs<=telemetry[0].firstDataMs)
+    assert.ok(telemetry[0].firstDataMs<=telemetry[0].totalMs)
+    assert.equal(telemetry[0].id,'job')
     const before={plays,players,sends}
     for (let i=1;i<=3;i++){
       tap('Play reply')
@@ -499,6 +512,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Play reply')
     assert.equal(played,'data://muse-reply.opus')
     assert.equal(plays,prior+4)
+    for (let i=0;i<100 && telemetry.length<5;i++) await new Promise(resolve=>setTimeout(resolve,3))
+    assert.equal(telemetry.length,5)
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     assert.equal(files.size,0)

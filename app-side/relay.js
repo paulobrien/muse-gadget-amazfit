@@ -4,7 +4,7 @@ import { endpoint } from './endpoint.js'
 
 const KEY = 'voice-v1'
 let flight
-let expiry, preflight
+let expiry, preflight, receipt
 
 function renew() {
   if (expiry) clearTimeout(expiry)
@@ -90,6 +90,15 @@ function take(f) {
 export async function relay(msg) {
   const storage = settings.settingsStorage
   let key = storage.getItem(KEY)
+  if (msg.op==='timing') {
+    const current=receipt
+    if (!current || current.id!==msg.id || current.until<=Date.now() || !key) return {}
+    receipt=null
+    // Only timing scalars cross this route. Playback never waits for the POST.
+    const {totalMs,startMs,uploadMs,firstDataMs,up,down}=msg
+    post('/timing',key,{id:current.job,totalMs,startMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
+    return {}
+  }
   if (msg.op === 'avatar' || msg.op === 'avatarStatus') {
     if (!key) return {stage:'link'}
     if (flight) return {stage:'busy'}
@@ -210,7 +219,10 @@ export async function relay(msg) {
     const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more,...(f.joined ? {growing:true} : {})}
     if (f.binary) { response.rawSize=f.rawSize; response.packed=f.packed }
     if (f.offset === f.audio.length && f === flight) {
-      if (!f.more) clear()
+      if (!f.more) {
+        receipt={id:f.id,job:f.job,until:Date.now()+180000}
+        clear()
+      }
       else { f.audio=''; f.offset=0; f.part++ }
     }
     return response

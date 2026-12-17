@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -6,7 +7,10 @@ import { digest } from '../voice/vault.js'
 
 async function setup(idle=false) {
   const timers = new Map()
-  const context = createContext({ crypto, TextEncoder, TextDecoder, Response, URL, atob, btoa,
+  const context = createContext({ crypto:{
+    getRandomValues:crypto.getRandomValues.bind(crypto),
+    subtle:{digest:crypto.subtle.digest.bind(crypto.subtle),timingSafeEqual}
+  }, TextEncoder, TextDecoder, Response, URL, atob, btoa,
     setTimeout(fn, delay) { timers.set(delay,fn); return delay },
     clearTimeout(delay) { timers.delete(delay) }
   })
@@ -14,6 +18,7 @@ async function setup(idle=false) {
   const worker = new SourceTextModule(read('index.js'), {context})
   const modules = {
     './vault.js': read('vault.js'),
+    './history.js': read('history.js'),
     'cloudflare:workers': 'export class DurableObject { constructor(ctx) { this.ctx=ctx } }',
     '@cloudflare/containers': 'export class Container {} export function getContainer() { throw Error() }'
   }
@@ -29,7 +34,7 @@ async function setup(idle=false) {
       headers:{Authorization:'Bearer '+key},body:JSON.stringify(body)}))
     return res.json()
   }
-  if (idle) return {room,timers,storage,key,post,readTurn:worker.namespace.readTurn}
+  if (idle) return {room,timers,storage,key,post,worker,readTurn:worker.namespace.readTurn}
   const job = await post('turn',{audio:'input'})
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
@@ -329,4 +334,84 @@ test('only a fully linked status check wakes the container, without waiting or i
   assert.equal((await post('status',{})).ready,true)
   await pending
   assert.equal(room.warming,null)
+})
+
+async function withSql(t) {
+  const {DatabaseSync}=await import('node:sqlite')
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  const state=await setup(true)
+  const store=state.storage
+  store.sql={exec(query,...values) {
+    const rows=db.prepare(query).all(...values)
+    return {toArray:()=>rows}
+  }}
+  store.getAlarm=async()=>store.due??null
+  store.setAlarm=async due=>{store.due=due}
+  return state
+}
+
+test('SQL history survives a room restart, keeps only timing fields and matches the phone once',async t=>{
+  const {room,storage,post,worker}=await withSql(t)
+  room.invoke=async()=>({audio:'private-audio',ms:200,reason:'private-error',
+    timings:{clipMs:1234,replyMs:200,setupMs:-1,controlReused:true,access_token:'private-token',lookupMs:'secret'}})
+  const job=await post('turn',{audio:'private-question'})
+  await room.job.pending
+  const record={...job,totalMs:1700,startMs:60,up:3.53,down:4.13,uploadMs:900,firstDataMs:1500,audio:'private'}
+  assert.equal((await post('timing',record)).error,'Access denied')
+  await post('result',job)
+  assert.equal((await post('timing',{...record,id:'different'})).error,'Access denied')
+  assert.equal((await post('timing',{...record,totalMs:-1})).ok,false)
+  assert.equal((await post('timing',record)).ok,true)
+  assert.equal((await post('timing',record)).error,'Access denied')
+  const restarted=new worker.namespace.Room({storage,waitUntil(){}})
+  const report=restarted.metrics().list()
+  assert.equal(report.turns.length,1)
+  const [row]=report.turns
+  assert.equal(row.outcome,'reply')
+  assert.equal(row.clipMs,1234)
+  assert.equal(row.startMs,60)
+  assert.equal(row.down,4.13)
+  assert.equal(row.controlReused,true)
+  assert.equal(row.lookupMs,undefined)
+  assert.equal(row.setupMs,undefined)
+  const dump=JSON.stringify(storage.sql.exec('SELECT * FROM turn_metrics').toArray())
+  assert.ok(!dump.includes('private') && !dump.includes(job.id) && !dump.includes('secret'))
+  assert.ok(storage.due>Date.now())
+})
+
+test('bounded retention, failure classification and scheduled expiry during inactivity',async t=>{
+  const {room,post,storage}=await withSql(t)
+  const now=Date.now()
+  const history=room.metrics()
+  const saved={result:{audio:'unused'}}
+  for(let i=0;i<501;i++) history.record(saved,{relayMs:i},now)
+  history.record({cancelled:true},{relayMs:501},now)
+  history.record({result:{error:'private'}},{relayMs:502},now)
+  const list=await post('admin/metrics',{})
+  assert.equal(list.turns.length,500)
+  assert.equal(list.turns.at(-1).relayMs,3)
+  assert.equal(list.turns[0].outcome,'failed')
+  assert.equal(list.turns[1].outcome,'cancelled')
+  assert.ok(Math.abs(storage.due-now-30*86400000)<61000)
+  storage.sql.exec('UPDATE turn_metrics SET minute=minute-?',30*24*60)
+  await room.alarm()
+  assert.equal(storage.sql.exec('SELECT * FROM turn_metrics').toArray().length,0)
+  assert.ok(storage.has('device') && storage.has('phone'))
+})
+
+test('the public Worker denies a phone token access to timing history',async()=>{
+  const {worker,key}=await setup(true)
+  const request=token=>new Request('https://test/admin/metrics',{method:'POST',headers:{
+    authorization:'Bearer '+token,'content-length':'2'},body:'{}'})
+  const calls=[]
+  const env={ADMIN:'0'.repeat(64),ROOM:{
+    idFromName(name){return name},
+    get(name){calls.push(name); return {fetch:()=>Response.json({turns:[]})}}
+  }}
+  const result=await worker.namespace.default.fetch(request(key),env)
+  assert.equal(result.status,403)
+  assert.deepEqual(calls,[])
+  assert.equal((await worker.namespace.default.fetch(request(env.ADMIN),env)).status,200)
+  assert.deepEqual(calls,['watch'])
 })

@@ -70,6 +70,7 @@ Page(BasePage({
       opus: codec.OPUS,
       size, erase, eraseReply, awake,
       request: (data, options) => this.request(data, options),
+      reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
       readChunk(position,length) {

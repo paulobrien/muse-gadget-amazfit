@@ -1,0 +1,89 @@
+"""Print a read-only latency summary from the private watch relay."""
+import argparse
+import math
+from datetime import datetime, timezone
+from statistics import median
+from time import time
+
+
+def measurements(row):
+    values = {k: v for k, v in row.items() if type(v) in (int, float)
+              and math.isfinite(v) and v >= 0}
+    if 'totalMs' in values and 'startMs' in values:
+        values['toPlay'] = values['totalMs'] + values['startMs']
+    for field, end, start in [('waiting', 'firstDataMs', 'uploadMs'),
+                              ('remaining', 'totalMs', 'firstDataMs'),
+                              ('overhead', 'relayMs', 'engineMs'),
+                              ('queue', 'servedMs', 'relayMs')]:
+        if start in values and end in values and values[end] >= values[start]:
+            values[field] = values[end] - values[start]
+    # The upload acknowledgement reaches the watch after the relay job starts.
+    # Its return journey makes this a conservative estimate without clock sync.
+    if all(k in values for k in ('totalMs', 'uploadMs', 'servedMs')):
+        values['deliveryFloor'] = max(0, values['totalMs'] - values['uploadMs'] - values['servedMs'])
+    return values
+
+
+def summary(report, days=30, recent=5, now=None):
+    cutoff = int(((time() if now is None else now) - days * 86400) // 60)
+    turns = [r for r in report['turns'] if r['minute'] >= cutoff]
+    replies = [r for r in turns if r['outcome'] == 'reply']
+    rows = [measurements(r) for r in replies]
+    matched = sum('toPlay' in r for r in rows)
+    failed = sum(r['outcome'] == 'failed' for r in turns)
+    cancelled = sum(r['outcome'] == 'cancelled' for r in turns)
+    lines = [f"Last {days} days within the {report['limit']}-turn history",
+             f"{len(replies)} replies, {matched} watch reports, {failed} failed, {cancelled} cancelled"]
+    if rows:
+        lines += ['', 'Seconds unless marked. Relay and watch intervals overlap.',
+                  f"{'Reply measurements':36} {'n':>4} {'median':>8} {'p90':>8}"]
+
+    def add(label, field, data=rows, divisor=1000):
+        sample = sorted(row[field]/divisor for row in data if field in row)
+        if sample:
+            p90 = sample[math.ceil(len(sample)*0.9)-1]
+            lines.append(f"{label:36} {len(sample):4d} {median(sample):8.2f} {p90:8.2f}")
+
+    for label, field in [
+        ('Send to player start', 'toPlay'), ('Send to saved reply', 'totalMs'),
+        ('  Connect and upload', 'uploadMs'), ('  Upload done to first data', 'waiting'),
+        ('  First data to saved reply', 'remaining'), ('Saved reply to player start', 'startMs'),
+        ('Relay total', 'relayMs'), ('  Outside container processing', 'overhead'),
+        ('  First streamed clip', 'firstClipMs'),
+        ('  Engine', 'engineMs'), ('  Connection', 'connectMs'),
+        ('  Voice setup to first sound', 'firstAudioMs'),
+        ('  First to last sound', 'receivingMs'), ('  Last sound to close', 'tailMs'),
+        ('Relay done to final poll', 'queue'),
+        ('Final delivery lower bound', 'deliveryFloor'),
+        ('Question length', 'clipMs'),
+        ('Answer length', 'replyMs')]:
+        add(label, field)
+    for flag, label in [(True, 'Reused'), (False, 'New')]:
+        add(label + ' control connection, relay', 'relayMs',
+            [v for r, v in zip(replies, rows) if r.get('controlReused') is flag])
+    add('Upload kB/s', 'up', divisor=1)
+    add('Download kB/s', 'down', divisor=1)
+    if turns and recent:
+        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start']
+        for turn in turns[:recent]:
+            dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
+            outcome = turn['outcome'] if turn['outcome'] in ('reply', 'failed', 'cancelled') else '?'
+            row = measurements(turn)
+            parts = [f"{row[field]/1000:9.2f}" if field in row else '        -'
+                     for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay')]
+            lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts))
+    return '\n'.join(lines)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--days', type=int, default=30)
+    parser.add_argument('--recent', type=int, default=5)
+    args = parser.parse_args()
+    if not (1 <= args.days <= 30 and 0 <= args.recent <= 500):
+        parser.error('Use 1 to 30 days and 0 to 500 recent turns.')
+    try:
+        from authorise import admin
+        print(summary(admin('metrics', {}), args.days, args.recent))
+    except Exception as error:
+        parser.exit(1, f'Timing report unavailable ({type(error).__name__}).\n')

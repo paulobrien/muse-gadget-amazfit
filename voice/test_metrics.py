@@ -1,0 +1,41 @@
+import unittest
+from metrics import measurements, summary
+
+
+class MetricsTest(unittest.TestCase):
+    def test_empty_or_partial(self):
+        report = {'limit': 500, 'turns': []}
+        self.assertIn('0 replies', summary(report))
+        report['turns'] = [dict(minute=100, outcome='reply', relayMs=1234),
+                           dict(minute=90, outcome='failed', reason='secret'),
+                           dict(minute=0, outcome='cancelled')]
+        result = summary(report, days=1, now=1500*60)
+        self.assertIn('1 replies, 0 watch reports, 1 failed, 0 cancelled', result)
+        self.assertIn('1.23', result)
+        self.assertNotIn('secret', result)
+        self.assertNotIn('Send to player start', result)
+
+    def test_overlapping_intervals(self):
+        row = measurements(dict(uploadMs=500, firstDataMs=3000, totalMs=5000, startMs=120,
+                                relayMs=4100, engineMs=3900, servedMs=4310))
+        self.assertEqual(row['toPlay'], 5120)
+        self.assertEqual(row['waiting'], 2500)
+        self.assertEqual(row['remaining'], 2000)
+        self.assertEqual(row['overhead'], 200)
+        self.assertEqual(row['queue'], 210)
+        self.assertEqual(row['deliveryFloor'], 190)
+        self.assertEqual(measurements(dict(uploadMs=500, totalMs=1000, servedMs=600))['deliveryFloor'], 0)
+        self.assertNotIn('remaining', measurements(dict(totalMs=1, firstDataMs=2)))
+
+    def test_distribution(self):
+        turns = [dict(minute=100, outcome='reply', totalMs=i*1000, startMs=300,
+                      down=3.5, controlReused=i%2==0, relayMs=500) for i in range(1, 11)]
+        result = summary({'limit': 500, 'turns': turns}, now=6000, recent=0)
+        self.assertRegex(result, r'Send to player start\s+10\s+5.80\s+9.30')
+        self.assertIn('3.50', result)
+        self.assertRegex(result, r'Reused control connection, relay\s+5\s+0.50')
+        self.assertNotIn('UTC minute', result)
+
+
+if __name__ == '__main__':
+    unittest.main()
