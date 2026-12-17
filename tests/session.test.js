@@ -781,7 +781,7 @@ test('late first flush recovers after 2.4 s, Test mic preserves the pre-stop dia
   d.rec.emit('STOP')
   d.advance(200)
   assert.equal(d.state.phase,'ready')
-  assert.match(d.state.micInfo,/^Live 3\.4s • \d+ reads$/)
+  assert.equal(d.state.micInfo,'Auto stop • 0.0s lag')
 })
 
 test('empty, failed and unavailable live files remain manual until stop, no diagnostic leaks to next turn',()=>{

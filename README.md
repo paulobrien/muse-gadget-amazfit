@@ -1,8 +1,8 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.21 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and downloads the full reply before playback, with no fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.22 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and downloads the full reply before playback, with no fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
-## Auto stop in 0.4.21
+## Auto stop in 0.4.22
 
 Tap **Speak** to record a Muse question, or **Test mic** to try detection locally. Each take starts with **Auto on**. Talk normally and pause for about two seconds. Tap **Auto on** to switch it off for the current take. **Stop & send** or **Stop** still ends recording immediately. **Cancel** discards the take. At 30 seconds the watch stops even in manual mode.
 
@@ -16,15 +16,19 @@ Both progress arcs appear above the built-in and downloaded portraits. Sparkles 
 
 For the recording side of the [streaming investigation](docs/streaming.md), tap **Test mic**. Speak a sentence, pause, and tap **Stop** after 8 to 10 seconds if Auto has not stopped already. The heading stays on screen.
 
-- **Live 3.4s • 9 reads**, for example, means the app first saw data 3.4 seconds into the recording and saw new bytes on nine reads. A single burst does not prove continuous access.
+- **Auto stop • 0.6s lag** means the detector stopped the take. Lag is the difference between elapsed recording time and the duration of complete packets read at the last check. It can include microphone startup.
+- **Lag 0.6s • Quiet 1.2s** shows the latest lag and longest run of quiet packets after speech when you stopped manually or reached the recording limit. **No speech** means the activity flags did not establish enough speech.
+- A **Live** read count without timing means bytes appeared without complete usable packets.
 - **No access while live**, **Live read failed** or **No live bytes** means the live reader did not obtain usable data on this take. The file can still play after stopping.
 - A packet format message means the detector saw data it cannot safely interpret. **No live check** means no probe completed.
+
+A consistent offset up to 1.2 seconds can be accepted after at least four advancing reads over 600 ms. The baseline follows the smallest delay seen at the live edge. Increasing delay or a backlog defers automatic stopping. A read that ends mid-packet needs a later read to complete the packet and confirm quiet. Missing bytes never count toward the pause.
 
 After 2.4 seconds without data the app retries once per second until Stop or the recording limit. The diagnostic stays local. No recording or diagnostic goes to the phone during Test mic unless you subsequently choose to send the clip.
 
 ## Downloading and playing replies
 
-Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.21 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. The watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
+Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.22 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. The watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
 
 **Muse speaking** appears after the player confirms playback. **Play reply** uses the same complete file from the beginning without contacting Muse. If a reply goes silent, compare the time it goes silent on the first play and on replay. The watch can detect some stalled player events but cannot tell whether its speaker is producing sound.
 
@@ -113,7 +117,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.21.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.22.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 
