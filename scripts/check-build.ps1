@@ -4,7 +4,7 @@ $suffix = if ($Personal) {'-personal'} else {''}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Get-Content -Raw -LiteralPath (Join-Path $root 'app.json') | ConvertFrom-Json
-$bundle = Get-Item -LiteralPath (Join-Path $root "dist/Muse-Mic$suffix.zab") -ErrorAction SilentlyContinue
+$bundle = Get-Item -LiteralPath (Join-Path $root "dist/Muse$suffix.zab") -ErrorAction SilentlyContinue
 if (!$bundle) { throw 'Run npm run build first.' }
 
 function Read-ZeppManifest($archive, $name) {
@@ -17,6 +17,13 @@ function Get-ZeppBytes($archive, $name) {
     $buffer = [IO.MemoryStream]::new()
     try { $stream.CopyTo($buffer); return ,$buffer.ToArray() }
     finally { $stream.Dispose(); $buffer.Dispose() }
+}
+
+function Confirm-MuseLabel($manifest) {
+    if ($manifest.app.appName -cne 'Muse' -or $manifest.i18n.'en-US'.appName -cne 'Muse' -or
+        $manifest.app.icon -cne 'icon.png' -or $manifest.app.appId -ne 1074936) {
+        throw 'Unexpected Muse launcher name, icon or app ID.'
+    }
 }
 
 function Confirm-ZeppTargets($manifest) {
@@ -42,6 +49,7 @@ try {
     try {
         $config = Read-ZeppManifest $watch 'app.json'
         Confirm-ZeppTargets $config
+        Confirm-MuseLabel $config
         if ($config.app.appId -ne $source.app.appId -or
             $config.app.version.name -ne $source.app.version.name -or
             $config.app.version.code -ne $source.app.version.code -or
@@ -62,6 +70,7 @@ try {
     $side = [IO.Compression.ZipArchive]::new($package.GetEntry('app-side.zip').Open(), 'Read')
     try {
         $phone = Read-ZeppManifest $side 'app.json'
+        Confirm-MuseLabel $phone
         if ($phone.app.appId -ne $config.app.appId -or
             $phone.app.version.code -ne $config.app.version.code -or
             $phone.module.'app-side'.path -ne 'app-side/index' -or
@@ -71,7 +80,7 @@ try {
     } finally { $side.Dispose() }
 } finally { $package.Dispose() }
 
-$path = Join-Path $bundle.DirectoryName "Muse-Mic-$($source.app.version.name)$suffix.zpk"
+$path = Join-Path $bundle.DirectoryName "Muse-$($source.app.version.name)$suffix.zpk"
 [IO.File]::WriteAllBytes($path, $bytes)
 "Verified $($bundle.Name) for all four Active 3 Premium variants."
 Get-FileHash -LiteralPath $path -Algorithm SHA256 | Format-List Path,Hash

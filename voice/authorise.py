@@ -14,7 +14,7 @@ def admin(action, data):
         raise ValueError('Invalid endpoint')
     secret = json.loads((directory / 'worker.json').read_text())['ADMIN']
     request = urllib.request.Request(base+'/admin/'+action, data=json.dumps(data).encode(),
-                                     headers={'User-Agent':'MuseMic/0.3.0 (Windows)','Authorization':'Bearer '+secret,'Content-Type':'application/json'})
+                                     headers={'User-Agent':'Muse/0.4.3 (Windows)','Authorization':'Bearer '+secret,'Content-Type':'application/json'})
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):
             return None
@@ -26,8 +26,8 @@ def approve():
     ui = tk.Tk()
     ui.withdraw()
     while True:
-        code = simpledialog.askstring('Muse Mic 0.3.0  •  Connect Zepp',
-            'On your watch, open Muse Mic and tap Link phone.\n\n'
+        code = simpledialog.askstring('Muse  •  Connect Zepp',
+            'On your watch, open Muse and tap Link phone.\n\n'
             'Enter the 12 characters from your own watch to allow\n'
             'this phone to make Muse calls. This replaces any earlier\n'
             'phone approval. Do not enter your Muse SDK token here.',parent=ui)
@@ -39,11 +39,11 @@ def approve():
             continue
         try:
             if admin('phone',{'code':code}).get('ok'):
-                messagebox.showinfo('Muse Mic','Phone approved. Tap Link phone again.\n'
+                messagebox.showinfo('Muse','Phone approved. Tap Link phone again.\n'
                     'If it says Pair Muse, the separate Bluetooth setup is still needed.')
                 break
         except Exception:
-            messagebox.showerror('Muse Mic','Could not approve phone. Check your connection and retry.')
+            messagebox.showerror('Muse','Could not approve phone. Check your connection and retry.')
     ui.destroy()
 
 

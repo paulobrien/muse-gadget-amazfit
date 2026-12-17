@@ -13,7 +13,7 @@ const clip = process.argv[3]
 if (clip && mode !== 'build') throw Error('Personal clips are local-build only')
 if (mode !== 'build' && mode !== 'preview') throw Error('Choose build or preview')
 const root = fileURLToPath(new URL('../', import.meta.url))
-const stage = mkdtempSync(join(tmpdir(), 'muse-mic-'))
+const stage = mkdtempSync(join(tmpdir(), 'muse-watch-'))
 const files = [
   'app.js', 'app.json', 'package.json', 'lib/session.js', 'lib/view.js', 'page/index.js',
   'app-side/index.js', 'app-side/relay.js', 'app-side/endpoint.js', 'lib/voice.js', 'lib/outfit.js', 'lib/bridge.js', 'lib/packet.js',
@@ -47,7 +47,7 @@ try {
     const bundles = readdirSync(out).filter(file => file.endsWith('.zab'))
     if (bundles.length !== 1) throw Error('Expected one fresh watch bundle')
     mkdirSync(join(root, 'dist'), { recursive: true })
-    copyFileSync(join(out, bundles[0]), join(root, 'dist', clip ? 'Muse-Mic-personal.zab' : 'Muse-Mic.zab'))
+    copyFileSync(join(out, bundles[0]), join(root, 'dist', clip ? 'Muse-personal.zab' : 'Muse.zab'))
   }
 } finally {
   rmSync(stage, { recursive: true, force: true })

@@ -1,4 +1,5 @@
 // Generate only the selected 5 s loop. Nothing here downloads an avatar.
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, existsSync, statSync } from 'node:fs'
@@ -142,4 +143,11 @@ export async function makeArt(dest, clip) {
       }
     }
   }
+}
+
+// Rasterise the launcher icon from its own vector source at the original watch size.
+export async function makeIcon() {
+  const source = fileURLToPath(new URL('./icon.svg',import.meta.url))
+  const target = fileURLToPath(new URL('../assets/active-3-premium/icon.png',import.meta.url))
+  await sharp(source,{density:288}).resize(124,124).png().toFile(target)
 }

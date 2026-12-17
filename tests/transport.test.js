@@ -57,7 +57,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   settingsStorage.getItem = () => savedKey
   settingsStorage.setItem = (_,key) => { savedKey = key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
-  let recording=audio, opened=0, closed=0, plays=0, players=0, turns=0
+  let recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
   const sample = Buffer.from(audio).reverse()
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
   let ms = 0
@@ -102,7 +102,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       assert.equal(JSON.parse(body).id,'job')
       return {body:polls++?{audio:sample.toString('base64'),ms:1800,relayMs:3500}:{waiting:true}}
     },
-    sideService: { appInfo: { app: { appName: 'Muse Mic' } } },
+    sideService: { appInfo: { app: { appName: 'Muse' } } },
     Logger: log, messaging: { peerSocket }, settings: { settingsStorage },
     getApp: () => ({ port2: port }), AppSideService: config => { side = config }
   }, { './endpoint.js': {endpoint:'https://test.invalid'} })
@@ -180,7 +180,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/media': {
       id: { RECORDER: 1, PLAYER: 2 }, codec: { OPUS: 1 },
       create(id) {
-        if (id===2) players++
+        // Simulate hardware that refuses a second media handle of the same type.
+        if (id===1 && ++recorders>1) return null
+        if (id===2 && ++players>1) return null
         const callbacks = new EventEmitter()
         return {
           addEventListener: callbacks.on.bind(callbacks),
@@ -190,7 +192,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
           setSource(_, { file }) { played = file },
           prepare() { callbacks.emit('prepare', true) },
           start() {
-            if (id === 1) callbacks.emit('start', true)
+            if (id === 1) { captures++; callbacks.emit('start', true) }
             else { plays++; callbacks.emit('complete'); events.emit('played') }
           },
           stop() {
@@ -252,7 +254,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.deepEqual(new Uint8Array(files.get('mic-return.opus')), audio)
     assert.ok(shown().includes('Reply verified'))
     assert.ok(shown().includes('Echo 24.0 kB/s'), shown().join(', '))
-    tap('Delete')
+    tap('Done')
     assert.equal(files.size, 0)
     const waitFor = async text => {
       for (let i=0;i<100;i++) {
@@ -289,7 +291,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       assert.equal(sends,before.sends)
       assert.equal(turns,1)
     }
-    tap('Delete')
+    tap('Done')
     assert.equal(files.size,0)
     assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
     // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
@@ -308,7 +310,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.deepEqual(uploaded,Buffer.from(recording))
     assert.equal(opened,Math.ceil(recording.length/1950))
     assert.equal(closed,opened)
-    tap('Delete')
+    assert.equal(recorders,1)
+    assert.equal(players,1)
+    assert.equal(captures,3)
+    assert.equal(plays,before.plays+4)
+    tap('Done')
+    assert.ok(shown().includes('Record'))
+    assert.equal(files.size,0)
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.equal(download.headers['X-Muse-Revision'],revision)

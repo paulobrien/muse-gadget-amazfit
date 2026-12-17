@@ -9,7 +9,7 @@ AppSideService(BaseSideService({
       return
     }
     const response = echo(data)
-    if (!response) return reply({ message: 'Invalid Muse Mic packet' })
+    if (!response) return reply({ message: 'Invalid Muse packet' })
     reply(null, response, { dataType: 'bin' })
   }
 }))

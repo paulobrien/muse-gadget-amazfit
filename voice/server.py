@@ -157,7 +157,7 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
         noise_host=server_hosts.noise_host(device['noise_host']),
         vm_id=muse_api.vm_session_id(vm), vm_auth_token=vm['vm_auth_token'],
         app_id=None if register else 'hatch-web', register_device=register,
-        device=DeviceDescription(node, 'Muse Mic', __version__, {}, model_id='muse-mic-zepp',
+        device=DeviceDescription(node, 'Muse', __version__, {}, model_id='muse-mic-zepp',
                                  model_name='Amazfit Active 3 Premium'),
         run_command=lambda *args: {'ok': False, 'error': 'unsupported command'},
     )

@@ -144,17 +144,17 @@ def provision(credentials, commit, node):
 
 async def pair(radio, ui):
     if admin('check',{}).get('paired'):
-        messagebox.showinfo('Muse Mic','The watch already has a paired identity.')
+        messagebox.showinfo('Muse','The watch already has a paired identity.')
         return
     tls.client_context()
-    token = simpledialog.askstring('Muse Mic  •  Set up voice',
+    token = simpledialog.askstring('Muse  •  Set up voice',
         'Paste your Muse SDK token here. It stays in this process.\n'
         'Start only when you have your Muse app open and ready.',show='*', parent=ui)
     if not token:
         return
     token = token.strip()
     if not config._SDK_TOKEN.fullmatch(token):
-        messagebox.showwarning('Muse Mic','Invalid SDK token. Copy it again from gadgets.muse.ai.')
+        messagebox.showwarning('Muse','Invalid SDK token. Copy it again from gadgets.muse.ai.')
         return
     ident = identity.Identity(identity.generate_mac())
     done = threading.Event()
@@ -167,7 +167,7 @@ async def pair(radio, ui):
     controller.start()
     pump = asyncio.create_task(radio.pump())
     import tkinter as tk
-    ui.title('Muse Mic  •  Bluetooth setup')
+    ui.title('Muse  •  Bluetooth setup')
     ui.deiconify()
     tk.Label(ui, text='In Muse, open Settings → Devices and allow community devices.\n'
         'Tap + and choose '+ident.ble_name+' or this computer.\n'
@@ -190,7 +190,7 @@ async def pair(radio, ui):
         controller.stop()
         radio.close()
     if done.is_set():
-        messagebox.showinfo('Muse Mic','Pairing saved. Tap Link phone on the watch to check.')
+        messagebox.showinfo('Muse','Pairing saved. Tap Link phone on the watch to check.')
 
 
 if __name__ == '__main__':
@@ -210,5 +210,5 @@ if __name__ == '__main__':
             else:
                 asyncio.run(pair(Bluetooth(),root))
         except Exception:
-            messagebox.showerror('Muse Mic','Pairing could not start. Check the relay and Bluetooth advertising.')
+            messagebox.showerror('Muse','Pairing could not start. Check the relay and Bluetooth advertising.')
         root.destroy()

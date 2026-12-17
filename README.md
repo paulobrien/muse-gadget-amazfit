@@ -1,14 +1,14 @@
-# Muse Mic for Amazfit Active 3 Premium
+# Muse for Amazfit Active 3 Premium
 
-Muse Mic 0.4.2 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and total response time on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
+Muse 0.4.3 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and total response time on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
 ## Install and test
 
-1. Keep Zepp open with the watch connected. In [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/), scan the preview QR and open Muse Mic.
+1. Keep Zepp open with the watch connected. In [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/), scan the preview QR and open Muse.
 2. Tap **Link phone**. Enter the displayed 12-character fingerprint in the local Windows approval tool. Approve only the code on your own watch. Tap **Link phone** again. **Pair Muse** means the phone is approved but the relay needs its own Muse identity. **Muse ready** means the relay has both the approved phone and the device pairing. Sending a clip opens a temporary connection. The phone app may show the device offline between uses.
 3. Before trying voice, end other Muse calls. A new voice session can replace an existing call. Tap **Record** and speak. **Stop & send** sends your question immediately after the recording is saved. At 30 seconds the watch stops and sends automatically. **Cancel** during recording discards the clip without sending it.
 4. Keep both apps open. The reply plays automatically. **Play reply** replays the local file. **Resend** makes a new request using the same question. **Cancel** stops further watch transfers and playback. It cannot recall an uploaded question.
-5. Tap **Delete** to clear the local clips before another turn. Closing the app and opening it also attempt cleanup.
+5. Tap **Done** to erase the local question and reply and return to Record. You can start another question without reopening Muse. Closing the app and opening it also attempt cleanup.
 
 During **Sending** and **Receiving**, the watch shows progress, the average audio transfer rate for that direction in decimal kB/s and the elapsed time since the saved question started connecting to the phone. **Asking Muse** shows elapsed time while the reply is pending. After playback the watch keeps the total time to save the reply, the relay time and the two rates until you start another transfer or delete the clip. The total includes setup, phone requests, Muse processing and transfer. It excludes recording, player startup and playback. **Relay** is the portion of the total spent on the Worker and Muse, including container startup, sending the recorded question at speaking speed and collecting the response. Subtract it from the total to estimate time spent on the phone, watch and transfers.
 
@@ -18,14 +18,14 @@ For a recording that stays on the watch, tap **Test mic**, then **Stop** and **P
 
 | Message | What to try |
 | --- | --- |
-| Open Zepp | Bring the paired Zepp app to the foreground and retry. If it persists, reopen Muse Mic and check the installed version. |
+| Open Zepp | Bring the paired Zepp app to the foreground and retry. If it persists, reopen Muse and check the installed version. |
 | Link lost or Link timed out | Keep the phone nearby, confirm Bluetooth and retry with a shorter clip. |
 | Bad reply or File mismatch | The watch rejected the response. Check the preview version and try again. |
 | Try shorter clip or Save failed | Use two seconds of speech and check watch storage. |
-| Mic denied | Allow microphone access. If an older preview retained its permissions, uninstall Muse Mic and reinstall the new preview. |
+| Mic denied | Allow microphone access. If an older preview retained its permissions, uninstall Muse and reinstall the new preview. |
 | Cannot decode or Play failed | Check for an active call, then retry playback. For silent playback, check media volume and Bluetooth headphones. |
 
-If a test fails, note the message and the last percentage shown. No need to share speech or recorded files.
+The app reuses the stopped recorder and player between turns on the same page. A new recording starts only after tapping Record or Test mic. If a test fails, note the message and the last percentage shown. No need to share speech or recorded files.
 
 ## Avatar and outfit updates
 
@@ -55,7 +55,9 @@ npm run build
 npm run check:build
 ```
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.4.2.zpk` from `dist/Muse-Mic.zab`.
+The launcher uses a 124 × 124 PNG. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
+
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.3.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 

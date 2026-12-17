@@ -2,11 +2,11 @@
   "configVersion": "v3",
   "app": {
     "appId": 1074936,
-    "appName": "Muse Mic",
+    "appName": "Muse",
     "appType": "app",
     "version": {
-      "name": "0.4.2",
-      "code": 9
+      "name": "0.4.3",
+      "code": 10
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",
@@ -58,7 +58,7 @@
   },
   "i18n": {
     "en-US": {
-      "appName": "Muse Mic"
+      "appName": "Muse"
     }
   },
   "defaultLanguage": "en-US"
