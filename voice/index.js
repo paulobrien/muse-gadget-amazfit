@@ -49,7 +49,11 @@ export class Room extends DurableObject {
     const path = pathOf(req)
     const store = this.ctx.storage
     const current = await store.get('device')
-    if (path === '/admin/check') return send({paired:!!current,linked:!!await store.get('phone')})
+    if (path === '/admin/check') {
+      const phone = await store.get('phone')
+      // The short code becomes a full hash only when the approved phone reconnects.
+      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone)})
+    }
     if (path === '/admin/test') {
       const answer = await this.engine({audio:'AA=='})
       return send({codec:answer.error === 'Clip format'})
