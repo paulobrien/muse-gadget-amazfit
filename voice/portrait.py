@@ -195,25 +195,51 @@ def accent_pair(rgb):
     return pastel(main,0.49) + pastel(other,0.38)
 
 
-FEATHER = 14
+FEATHER = 6
+HEM = 14
 
 
-def watch_layout():
-    # The falloff is fixed for every pose. Blend just the edge strips in
-    # native FFmpeg instead of evaluating a formula for every RGB sample.
+def edge_contacts(rgb, width):
+    # Choose one mask for the whole loop. A sleeve reaching the frame in one
+    # pose must not turn the fade on and off as the watch cycles through it.
+    stride = width*3
+    if len(rgb) != 12*width*stride:
+        raise ValueError('Incomplete poses')
+    touched = set()
+    side_frames = 0
+    for base in range(0, len(rgb), width*stride):
+        last = base + (width-1)*stride
+        borders = (('L',base,stride),('R',base+stride-3,stride),
+                   ('T',base,3),('B',last,3))
+        above_hem = 0
+        for name, start, step in borders:
+            hits = 0
+            for n in range(width):
+                i = start+n*step
+                if max(rgb[i:i+3]) >= 45:
+                    hits += 1
+                    if name in 'LR' and n < width-20:
+                        above_hem += 1
+            if hits >= 3:
+                touched.add(name)
+        side_frames += above_hem >= 3
+    return ''.join(side for side in 'LRTB' if side in touched), side_frames
+
+
+def watch_layout(sides):
     filters = ['scale=212:212', 'pad=224:224:6:6:black', 'format=rgb24']
-    for i in range(FEATHER):
-        t = i / FEATHER
-        opacity = round(255 * (1 - t*t*(3 - 2*t)))
-        for offset in (6+i, 217-i):
-            for rect in (f'{offset}:6:1:212', f'6:{offset}:212:1'):
-                filters.append(f'drawbox={rect}:0x000000{opacity:02x}:t=fill')
+    for side in sides:
+        width = HEM if side == 'B' else FEATHER
+        for i in range(width):
+            t = i / width
+            opacity = round(255 * (1 - t*t*(3 - 2*t)))
+            offset = 6+i if side in 'LT' else 217-i
+            rect = f'{offset}:6:1:212' if side in 'LR' else f'6:{offset}:212:1'
+            filters.append(f'drawbox={rect}:0x000000{opacity:02x}:t=fill')
     return ','.join(filters)
 
 
 def sheet(data, key, edge=176):
-    if edge not in (176, 224):
-        raise ValueError('Invalid cell size')
     stream, count = idle(data, key)
     return render_sheet(stream, count, edge, ['-f','h264'])
 
@@ -222,36 +248,41 @@ def render_sheet(stream, count, edge, source):
     if edge not in (176, 224):
         raise ValueError('Invalid cell size')
     step = min(4, count//12)
-    # Pad each complete pose before tiling so a neighbour can't bleed into it.
-    layout = watch_layout() if edge == 224 else 'scale=176:176'
-    command = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
-               '-protocol_whitelist','pipe','-max_pixels','44944',*source,'-i','pipe:0',
-               '-an','-vf',f"select='not(mod(n,{step}))',{layout},tile=3x4",
-               '-frames:v','1','-c:v','png','-pix_fmt','rgb24','-f','image2pipe','pipe:1']
-    raw = subprocess.run(command,input=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                         check=True,timeout=8).stdout
+    base = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
+            '-protocol_whitelist','pipe','-max_pixels','44944',*source,'-i','pipe:0','-an']
+    select = f"select='not(mod(n,{step}))'"
+    result = {'edge':edge}
+    if edge == 224:
+        # Direct input is already RGB at native watch resolution. Decode an
+        # ESP32 pack only once, then use the same poses for analysis and output.
+        if source[-1] == 'h264':
+            sample = base + ['-vf',select+',scale=212:212','-frames:v','12',
+                             '-pix_fmt','rgb24','-f','rawvideo','pipe:1']
+            stream = subprocess.check_output(sample, input=stream, stderr=subprocess.DEVNULL, timeout=6)
+            base = base[:base.index('-f')] + ['-f','rawvideo','-pix_fmt','rgb24','-s','212x212',
+                                              '-i','pipe:0','-an']
+            select = 'null'
+        sides, contacts = edge_contacts(stream, 212)
+        result.update(feather=FEATHER, sides=sides, sideFrames=contacts)
+        layout = watch_layout(sides)
+        # Sample one pixel near the centre of each of 24 x 24 palette cells.
+        centres = [(2*i+1)*212//48 for i in range(24)]
+        rgb = b''.join(stream[j:j+3] for frame in range(12) for y in centres for x in centres
+                       for j in [((frame*212+y)*212+x)*3])
+        result['palette'] = accent_pair(rgb)
+    else:
+        layout = 'scale=176:176'
+        try:
+            sample = base + ['-vf',select+',scale=24:24','-frames:v','12',
+                             '-pix_fmt','rgb24','-f','rawvideo','pipe:1']
+            rgb = subprocess.check_output(sample, input=stream, stderr=subprocess.DEVNULL, timeout=4)
+            result['palette'] = accent_pair(rgb)
+        except (subprocess.SubprocessError, OSError):
+            pass
+    command = base + ['-vf',f"{select},{layout},tile=3x4",
+                      '-frames:v','1','-c:v','png','-pix_fmt','rgb24','-f','image2pipe','pipe:1']
+    raw = subprocess.check_output(command, input=stream, stderr=subprocess.DEVNULL, timeout=8)
     if not raw.startswith(b'\x89PNG\r\n\x1a\n') or struct.unpack_from('>II',raw,16)!=(edge*3,edge*4):
         raise ValueError('Invalid sheet')
-    # Sample the same twelve frames without modifying the PNG transfer.
-    result = {'edge':edge,'png':base64.b64encode(raw).decode('ascii')}
-    if edge == 224:
-        result['feather'] = FEATHER
-    try:
-        sample = command[:command.index('-vf')] + [
-            '-vf', f"select='not(mod(n,{step}))'" + (',scale=192:192' if edge == 224 else ',scale=24:24'),
-            '-frames:v','12','-pix_fmt','rgb24','-f','rawvideo','pipe:1']
-        rgb = subprocess.run(sample, input=stream, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, check=True, timeout=4).stdout
-        if edge == 224 and len(rgb) == 12*192*192*3:
-            # Report only an aggregate of bright side contacts above the hem.
-            stride = 192*3
-            result['sideFrames'] = sum(
-                sum(max(rgb[i:i+3]) >= 45 for y in range(172)
-                    for i in (base+y*stride, base+(y+1)*stride-3)) >= 3
-                for base in range(0, len(rgb), 192*stride))
-            rgb = b''.join(rgb[i:i+3] for y in range(4, 12*192, 8)
-                           for i in range(y*stride+12, (y+1)*stride, 24))
-        result['palette'] = accent_pair(rgb)
-    except (subprocess.SubprocessError, OSError):
-        pass  # The artwork can still be used with the default colours.
+    result['png'] = base64.b64encode(raw).decode('ascii')
     return result

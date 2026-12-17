@@ -5,6 +5,14 @@ import { readFileSync } from 'node:fs'
 import { createContext, SourceTextModule } from 'node:vm'
 import { digest } from '../voice/vault.js'
 
+function pngHeader(edge) {
+  const bytes=Buffer.alloc(33)
+  bytes.write('89504e470d0a1a0a0000000d49484452',0,'hex')
+  bytes.writeUInt32BE(edge*3,16)
+  bytes.writeUInt32BE(edge*4,20)
+  return bytes.toString('base64')
+}
+
 async function setup(idle=false) {
   const timers = new Map()
   const context = createContext({ crypto:{
@@ -17,6 +25,7 @@ async function setup(idle=false) {
   const read = file => readFileSync(new URL('../voice/'+file,import.meta.url),'utf8')
   const worker = new SourceTextModule(read('index.js'), {context})
   const modules = {
+    './sheets.js': read('sheets.js'),
     './vault.js': read('vault.js'),
     './history.js': read('history.js'),
     'cloudflare:workers': 'export class DurableObject { constructor(ctx) { this.ctx=ctx } }',
@@ -78,6 +87,7 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
     return { key:source }
   }
   room.env = {PACKS:{get:async path => {
+    if (path.startsWith('v1/idle/watch/')) return null
     assert.equal(path,'v1/idle/v2/'+source+'/clip-0.mav')
     reads++
     return new Response('pack')
@@ -85,7 +95,7 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   room.engine = async args => {
     assert.equal(atob(args.idle),'pack')
     assert.equal(args.key,source)
-    return {png:'iVBORw0KGgo=',edge:args.edge,feather:14,sideFrames:0,palette:'abc123ff9911'}
+    return {png:pngHeader(args.edge),edge:args.edge,feather:6,sides:'B',sideFrames:0,palette:'abc123ff9911'}
   }
   const get = id=>room.fetch(new Request('https://test/portrait',
     {headers:{Authorization:'Bearer '+key,'X-Muse-Revision':id}}))
@@ -95,7 +105,7 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   assert.equal((await get(revision)).headers.get('content-type'),'image/png')
   room.picture=null
   assert.equal((await post('avatar',{revision})).revision,revision)
-  assert.equal(reads,1)
+  assert.equal(reads,2)
   const themed=await post('avatar',{theme:true,revision})
   assert.equal(themed.palette,'abc123ff9911')
   assert.equal(themed.revision,revision)
@@ -106,14 +116,14 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   room.engine=engine
   const large=await post('avatar',{theme:true,edge:224,revision:oldLarge})
   assert.notEqual(large.revision,oldLarge)
-  assert.equal(revision,await digest('watch-sheet-v1/'+source))
+  assert.equal(revision,await digest('watch-sheet-v4-pack-176/'+source))
   assert.equal(large.edge,224)
   assert.match(large.revision,/^[a-f0-9]{64}$/)
   assert.notEqual(large.revision,revision)
   assert.equal((await get(large.revision)).status,200)
   assert.equal((await get(revision)).status,200)
   assert.deepEqual(await post('admin/probe',{avatar:true,edge:224,theme:true}),
-    {avatar:'ready',edge:224,bytes:8,feather:14,sideFrames:0,theme:true})
+    {avatar:'ready',edge:224,bytes:33,source:'ESP32 memory',feather:6,sides:'B',sideFrames:0,theme:true})
   const before=reads
   await post('avatar',{edge:224,theme:true,fresh:true})
   assert.equal(reads,before)
@@ -135,6 +145,7 @@ test('pending outfit waits for a matching idle clip and never falls back to othe
   room.invoke = async () => ({key})
   let reads=0
   room.env={PACKS:{get:async path=>{
+    if (path.startsWith('v1/idle/watch/')) return null
     assert.equal(path,'v1/idle/v2/'+key+'/clip-0.mav')
     reads++
     return null
@@ -155,8 +166,8 @@ test('private avatar probe reports only readiness and size without a voice turn'
   room.env={PACKS:{get:async ()=>null}}
   assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'clip pending'})
   room.env.PACKS.get=async ()=>new Response('pack')
-  room.engine=async ()=>({png:'iVBORw0KGgo='})
-  assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'ready',bytes:8})
+  room.engine=async ()=>({png:pngHeader(176)})
+  assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'ready',bytes:33,source:'ESP32'})
   assert.equal(room.lock,false)
 })
 
@@ -438,7 +449,7 @@ test('direct portrait uses only the paired identity on an R2 miss, caches the sh
     assert.equal(args.idleKey,key)
     assert.equal(args.edge,224)
     downloads++
-    return {edge:224,feather:14,sideFrames:0,png:'iVBORw0KGgo=',palette:'ff0000aabbcc',sourceWidth:512,sourceHeight:512}
+    return {edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224),palette:'ff0000aabbcc',sourceWidth:512,sourceHeight:512}
   }
   const reply=await post('avatar',{edge:224,theme:true,idleKey:'a'.repeat(64)})
   assert.deepEqual(Object.keys(reply).sort(),['edge','palette','revision'])
@@ -446,4 +457,68 @@ test('direct portrait uses only the paired identity on an R2 miss, caches the sh
   assert.match(reply.revision,/^[0-9a-f]{64}$/)
   assert.equal((await post('admin/probe',{avatar:true,edge:224})).sourceWidth,512)
   assert.equal(downloads,1)
+})
+
+test('original wins over an existing pack, persists once and survives memory eviction',async()=>{
+  const {room,post}=await setup(true)
+  let key='9'.repeat(64), downloads=0, packs=0, writes=0, stored, mode='ok'
+  room.invoke=async (_,args)=>{
+    if(!args.idleKey) return {key}
+    assert.equal(args.idleKey,key)
+    downloads++
+    if(mode==='changed') return {error:'Outfit changed'}
+    if(mode==='offline') throw Error('offline')
+    return {edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224),palette:'010203abcdef'}
+  }
+  room.env={PACKS:{
+    async put(path,data,opts) {
+      assert.match(path,/^v1\/idle\/watch\/v4\/[a-f0-9]{64}\.png$/)
+      writes++
+      stored={path,size:data.length,customMetadata:opts.customMetadata,data:data.slice(),
+        async arrayBuffer(){return this.data.slice().buffer}}
+      return {size:data.length}
+    },
+    async get(path){
+      if(path.endsWith('.mav')) {packs++;return new Response('pack')}
+      return stored?.path===path ? stored : null
+    }
+  }}
+  room.engine=async ()=>({edge:224,feather:6,sides:'LR',sideFrames:3,png:pngHeader(224)})
+  const request=()=>post('avatar',{theme:true,edge:224})
+  const first=await request()
+  assert.equal(first.palette,'010203abcdef')
+  assert.equal(packs,0)
+  assert.equal(writes,1)
+  assert.notEqual(first.revision,await digest('watch-sheet-v3-224-f14/'+key))
+  room.largePicture=null
+  assert.deepEqual(await request(),first)
+  assert.equal((await post('admin/probe',{avatar:true,edge:224,storedOnly:true})).source,'R2')
+  assert.equal(downloads,1)
+  assert.equal(writes,1)
+  stored.data[31]^=1
+  room.largePicture=null
+  assert.deepEqual(await request(),first)
+  assert.equal(downloads,2)
+  key='8'.repeat(64)
+  mode='changed'
+  assert.equal((await request()).revision,null)
+  assert.equal(packs,0)
+  mode='offline'
+  const old=await request()
+  assert.match(old.revision,/^[a-f0-9]{64}$/)
+  assert.equal(packs,1)
+  assert.equal(writes,2)
+  mode='ok'
+  const next=await request()
+  assert.notEqual(next.revision,old.revision)
+  assert.equal(writes,3)
+  assert.equal(packs,1)
+  room.largePicture=null
+  room.env.PACKS.put=async()=>{throw Error('read only')}
+  room.env.PACKS.get=async path=>path.endsWith('.mav') ? new Response('pack') : null
+  assert.deepEqual(await request(),next)
+  room.largePicture=null
+  mode='offline'
+  const keep=await post('avatar',{edge:224,theme:true,revision:next.revision})
+  assert.equal(keep.revision,null)
 })

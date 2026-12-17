@@ -163,11 +163,13 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 ## Avatar relay
 
-From 0.4.8 the phone requests `edge: 224` on POST /avatar. For cached packs the converter fits the complete 192-pixel source into 212 pixels, adds a six-pixel black margin on each side and tiles twelve poses into one 672 × 896 PNG. Older clients continue to receive a 528 × 704 sheet. The two formats have independent revision hashes and caches. The authenticated avatar probe accepts the same option and reports how many sampled poses have at least three bright side pixels above the bottom 20 rows. This helps distinguish source framing from watch layout. No image is included in the probe response.
+Deploy the Worker and engine 21 together. The linked phone asks for the 224-pixel format. The relay fits each of twelve poses into 212 pixels with a six-pixel black margin and tiles them into a 672 × 896 PNG. Older clients receive a 528 × 704 sheet. Each format has independent revision hashes for Muse originals and ESP32 fallbacks. The v4 revisions trigger a refresh without reinstalling the app.
 
-Engine 15 fades the outer 14 pixels of each 212-pixel pose to black before tiling. The mask stays fixed across frames to avoid flicker and leaves the central 184 × 184 pixels unchanged. This softens cutoffs already present in Muse's video. The six-pixel margin and original palette sampling stay intact. Only the 224-pixel format uses the new revision prefix `watch-sheet-v3-224-f14/`. A linked 0.4.8 watch downloads it on the next idle check without a new app install. Source clips in R2 and the ESP32 renderer remain unchanged.
+The relay checks the paired identity first. It looks for the matching direct sheet in memory and then in private R2. On a miss it fetches the idle video from Muse, checks the revision again and converts the original at watch resolution. The MP4 stays in memory. The generated PNG, palette, dimensions, edge diagnostics and checksum are stored under `v1/idle/watch/v4/` in the private packs bucket. The existing 30-day lifecycle rule for `v1/idle/` covers these objects. There is no new public endpoint. Keep this bucket private and the deployment single-owner.
 
-Deploy the matching Worker and container together. The Worker expects engine version 20. Its converter blends only the border strips, avoiding per-pixel expressions in the centre. The watch revision stays the same so existing installations keep their working artwork. To exercise conversion even when the five-minute cache is warm, pass `fresh: True` with `avatar: True` and `edge: 224` to the private admin probe. A failed check keeps the last good sheet. The probe distinguishes timeouts, invalid clips, missing clips and unavailable identities. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
+If Muse cannot supply a usable video, the relay can convert the exact matching 192-pixel ESP32 pack. It never saves a fallback in the direct cache. It tries Muse again on the next check. A revision change during download discards the result. An R2 write failure still allows the current transfer. Existing ESP32 assets and credentials are unaffected.
+
+The 224-pixel format examines each border of all twelve poses after removing the background. Three or more pixels with a channel at least 45 on one border in any pose activate that edge for the whole loop. A smooth six-pixel fade softens contact at either side or the top. The bottom keeps a 14-pixel fade where the torso meets the frame. Clear borders keep full brightness up to the margin. The sideFrames counter excludes the bottom 20 rows, while the edge mask considers the entire border.
 
 Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
 
@@ -176,10 +178,10 @@ The Worker reads the matching v2 clip-0.mav only when needed. The engine validat
 To test a deployment without placing a voice call, run the following in the project root while the relay is idle.
 
 ```powershell
-.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{'avatar':True}))"
+.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{'avatar':True,'edge':224,'theme':True}))"
 ```
 
-The authenticated check returns status and size. With edge 224 it includes a side contact count and, on direct conversion, the original video dimensions when available. A missing pack triggers the direct path. Muse rendering means there is no usable idle path for that revision yet. The check does not download the portrait to the PC or change the approved phone. Watch transfer and display still require a physical test.
+The authenticated check returns status and size. With edge 224 it includes a side contact count and, on direct conversion, the original video dimensions when available. Use storedOnly set to True to bypass memory and verify the private R2 copy without converting again. Use fresh set to True to bypass both caches and regenerate. The sides string lists the faded borders using L, R, T and B. Muse rendering means there is no usable idle path for that revision yet. The check does not download the portrait to the PC or change the approved phone. Watch transfer and display still require a physical test.
 
 ## Longer questions in 0.4.1
 
@@ -187,11 +189,11 @@ The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of co
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
 
-## Relay engine 20
+## Historical engine 20 behaviour before v4 caching
 
 On an R2 miss the relay opens a short unregistered connection to the paired VM, reads its identity again and checks the requested key. It accepts only the idle variant under the Gadget API avatar path. It reads at most 2 MiB within 15 seconds and checks that the path and identity revision still match after the transfer. The pinned SDK exposes the binary stream reader used in portrait.py. Recheck the gadget service routing and tests before switching SDK revisions.
 
-The converter opens the MP4 through an anonymous memory descriptor with external references disabled. FFmpeg samples twelve poses at 4 fps. The matte helper built in the first Docker stage removes only white connected to the border and softens the silhouette. The large watch layout uses 212 pixels of artwork inside each 224-pixel cell. A five-minute memory cache holds the PNG. The relay does not store the source video or write the ESP32 bucket. The earlier pack path remains available and has priority. A missing video, a changed revision or a conversion failure leaves the watch's installed loop in place.
+The converter opens the MP4 through an anonymous memory descriptor with external references disabled. FFmpeg samples twelve poses at 4 fps. The matte helper built in the first Docker stage removes only white connected to the border and softens the silhouette. The large watch layout uses 212 pixels of artwork inside each 224-pixel cell. A five-minute memory cache holds the PNG. The relay does not store the source video or write the ESP32 bucket. Engine 20 gave the earlier pack path priority. Engine 21 prefers the original. A missing video, a changed revision or a conversion failure leaves the watch's installed loop in place.
 
 Use the admin probe above with edge 224 and theme true to check the current watch format. After a deployment, adding reload true can restart a stale engine when idle. If the result is restarting, wait for the new container before checking again. Running Deploy.ps1 changes the PowerShell working directory to voice.
 

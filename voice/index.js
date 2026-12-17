@@ -1,3 +1,4 @@
+import { converted, loadSheet, storeSheet } from './sheets.js'
 import { TurnHistory } from './history.js'
 import { Container, getContainer } from '@cloudflare/containers'
 import { DurableObject } from 'cloudflare:workers'
@@ -111,7 +112,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 20) {
+          if ((await this.engine({health:true})).version !== 21) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -131,10 +132,10 @@ export class Room extends DurableObject {
           // Exercise the same lookup and conversion without exposing the revision or image.
           const diagnostic = {avatar:'identity unavailable'}
           const edge = options.edge===224 ? 224 : 176
-          const id = await this.updatePicture(current,null,diagnostic,edge,options.fresh===true)
+          const id = await this.updatePicture(current,null,diagnostic,edge,options.fresh===true,options.storedOnly===true)
           const pic = edge===224 ? this.largePicture : this.picture
-          return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,
-            ...(edge===224 ? {edge,feather:pic.feather,sideFrames:pic.sideFrames} : {}),
+          return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,source:diagnostic.source,saved:diagnostic.saved,
+            ...(edge===224 ? {edge,feather:pic.feather,sides:pic.sides,sideFrames:pic.sideFrames} : {}),
             ...(pic.sourceWidth ? {sourceWidth:pic.sourceWidth,sourceHeight:pic.sourceHeight} : {}),
             ...(options.theme ? {theme:!!pic.palette} : {})} : diagnostic)
         }
@@ -190,7 +191,7 @@ export class Room extends DurableObject {
       if (this.lock) return busy()
       const edge = body.edge===224 ? 224 : 176
       const pending = edge===224 ? 'largeRefresh' : 'refresh'
-      if (!this[pending]) this[pending] = this.updatePicture(current,body.theme===true ? null : body.revision,{},edge)
+      if (!this[pending]) this[pending] = this.updatePicture(current,body.revision,{},edge,false,false,body.theme===true)
         .finally(()=>{ this[pending]=null })
       const id = await this[pending]
       const pic = edge===224 ? this.largePicture : this.picture
@@ -270,39 +271,71 @@ export class Room extends DurableObject {
     return send({id:job.id})
   }
 
-  async updatePicture(current, installed, diagnostic={}, edge=176, fresh=false) {
+  async updatePicture(current, installed, diagnostic={}, edge=176, fresh=false, storedOnly=false, theme=false) {
     const slot = edge===224 ? 'largePicture' : 'picture'
-    // Only this VM's canonical image and revision may select a cached clip.
-    // Identity lookups never rotate tokens or register another control connection.
+    // Only the paired identity may choose a cache key. Neither a phone
+    // revision nor an object listing can select an outfit.
     const {key} = await this.invoke(current,{portrait:true})
     if (!keyPattern.test(key)) return null
-    const id = await digest((edge===224 ? 'watch-sheet-v3-224-f14/' : 'watch-sheet-v1/')+key)
-    if (id === installed || (!fresh && this[slot]?.id===id && this[slot].expires>Date.now())) return id
-    diagnostic.avatar='clip pending'
-    const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
-    let result
-    if (!file) {
-      // Only the authenticated VM identity can choose this source. Recheck
-      // the exact revision on the same connection before and after download.
-      result = await this.invoke(current,{portrait:true,idleKey:key,edge})
-      if (result.error==='No idle clip') diagnostic.avatar='Muse rendering'
-      if (result.error==='Clip unavailable') diagnostic.avatar='download unavailable'
-      if (result.error==='Outfit changed') diagnostic.avatar='revision changed'
-    } else {
-      if (file.size > 1048576) { await file.body?.cancel(); return null }
-      const data = new Uint8Array(await file.arrayBuffer())
-      let raw=''
-      for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
-      diagnostic.avatar='conversion failed'
-      result = await this.engine({key,idle:btoa(raw),edge})
+    const direct = await digest('watch-sheet-v4-muse-'+edge+'/'+key)
+    const fallback = await digest('watch-sheet-v4-pack-'+edge+'/'+key)
+    const bucket = this.env.PACKS
+    let id = direct
+    const previous=this[slot]
+    if (!fresh && !storedOnly) {
+      if (!theme && installed===direct) return direct
+      if (previous?.id===direct && previous.expires>Date.now()) {
+        diagnostic.source='memory'
+        return direct
+      }
     }
-    const {png,palette,edge:actual,feather,sideFrames,error,sourceWidth,sourceHeight} = result
-    if (error==='Portrait timeout') diagnostic.avatar='conversion timed out'
-    if (error==='Invalid portrait') diagnostic.avatar='invalid clip'
-    // Never cache a hard-edged sheet under the new revision during rollout.
-    if (edge===224 && (actual!==edge || feather!==14)) return null
-    if (!png || png.length>(edge===224 ? 2500000 : 1600000) || !png.startsWith('iVBOR')) return null
-    const picture = {id, sourceWidth, sourceHeight, feather, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    let sheet = fresh && !storedOnly ? null : await loadSheet(bucket,direct,edge)
+    if (sheet) diagnostic.source='R2'
+    else if (storedOnly) {
+      diagnostic.avatar='cache miss'
+      return null
+    } else {
+      diagnostic.avatar='clip pending'
+      let result
+      try { result=await this.invoke(current,{portrait:true,idleKey:key,edge}) }
+      catch { diagnostic.avatar='download unavailable' }
+      if (result?.error==='Outfit changed') {
+        diagnostic.avatar='revision changed'
+        return null
+      }
+      sheet=converted(edge,result)
+      if (sheet) {
+        diagnostic.source='Muse'
+        diagnostic.saved=await storeSheet(bucket,direct,sheet)
+      } else {
+        // A direct sheet already delivered to this watch must never be
+        // replaced by a lower-resolution copy during a transient outage.
+        if (result?.error==='No idle clip') diagnostic.avatar='Muse rendering'
+        if (result?.error==='Clip unavailable') diagnostic.avatar='download unavailable'
+        if (result?.error==='Portrait timeout') diagnostic.avatar='conversion timed out'
+        if (result?.error==='Invalid portrait') diagnostic.avatar='invalid clip'
+        if (installed===direct || (fresh && previous?.id===direct)) return null
+        id=fallback
+        if (!fresh && previous?.id===fallback && previous.expires>Date.now()) {
+          diagnostic.source='ESP32 memory'
+          return fallback
+        }
+        const file = await bucket.get('v1/idle/v2/'+key+'/clip-0.mav')
+        if (!file || file.size>1048576) { await file?.body?.cancel(); return null }
+        const data = new Uint8Array(await file.arrayBuffer())
+        let raw=''
+        for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
+        const pack = await this.engine({key,idle:btoa(raw),edge})
+        sheet=converted(edge,pack)
+        if (!sheet) {
+          diagnostic.avatar=pack.error==='Portrait timeout' ? 'conversion timed out' :
+            pack.error==='Invalid portrait' ? 'invalid clip' : 'conversion failed'
+          return null
+        }
+        diagnostic.source='ESP32'
+      }
+    }
+    const picture = {...sheet,id,expires:Date.now()+300000}
     this[slot]=picture
     setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
     return id

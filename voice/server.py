@@ -489,7 +489,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':20}
+        return {'version':21}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))

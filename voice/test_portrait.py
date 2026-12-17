@@ -7,7 +7,7 @@ import unittest
 import zlib
 from unittest.mock import AsyncMock, Mock, patch
 
-from portrait import download, fetch_idle, from_movie, accent_pair, get_ffmpeg_exe, idle, read_key, sheet, source_key
+from portrait import edge_contacts, download, fetch_idle, from_movie, accent_pair, get_ffmpeg_exe, idle, read_key, sheet, source_key
 
 PATH = '/api/gadget/identity/avatar?file=coat'
 KEY = hashlib.sha256(PATH.encode()+b'\x00'+b'1234').hexdigest()
@@ -82,6 +82,9 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
             picture = from_movie(src, KEY, size)
             self.assertEqual((picture['sourceWidth'],picture['sourceHeight']), (512,512))
             self.assertIn('palette',picture)
+            if size == 224:
+                self.assertEqual(picture['sides'], 'B')
+                self.assertEqual(picture['sideFrames'], 0)
             png = base64.b64decode(picture['png'])
             self.assertEqual(struct.unpack_from('>II',png,16), (size*3,size*4))
             rgb = subprocess.check_output([get_ffmpeg_exe(),'-v','error','-i','pipe:0',
@@ -119,11 +122,28 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
                         start = y*672*3+x
                         self.assertEqual(row[x+60:x+204*3], before[start+60:start+204*3])
 
-    def test_feather_is_symmetric_and_only_at_pose_edges(self):
+    def test_mask_uses_any_pose_but_leaves_clear_edges_alone(self):
+        rgb = bytearray(12*212*212*3)
+        def mark(frame,x,y):
+            i = ((frame*212+y)*212+x)*3
+            rgb[i:i+3] = bytes([200,100,90])
+        for y in range(75,85):
+            mark(0,2,y)
+            mark(1,208,y)
+        self.assertEqual(edge_contacts(rgb,212), ('',0))
+        for y in range(75,85):
+            mark(11,0,y)
+        self.assertEqual(edge_contacts(rgb,212), ('L',1))
+        self.assertNotIn('drawbox', __import__('portrait').watch_layout(''))
+        with self.assertRaises(ValueError):
+            edge_contacts(rgb[:-3],212)
+
+    def test_feather_only_at_pose_edges(self):
         data = fixture('color=white:size=192x192:rate=16')
         self.assertNotIn('feather', sheet(data, KEY))
         result = sheet(data, KEY, 224)
-        self.assertEqual(result['feather'], 14)
+        self.assertEqual(result['feather'], 6)
+        self.assertEqual(result['sides'],'LRTB')
         plane = subprocess.check_output([get_ffmpeg_exe(), '-v', 'error', '-f', 'image2pipe',
             '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'],
             input=base64.b64decode(result['png']))
@@ -131,15 +151,15 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
             for x in range(0,672,224):
                 def pixel(i,j):
                     return plane[(y+j)*672+x+i]
-                for side in (lambda i:pixel(i,112), lambda i:pixel(223-i,112),
-                             lambda i:pixel(112,i), lambda i:pixel(112,223-i)):
-                    ramp = [side(6+i) for i in range(15)]
+                for width, side in ((6,lambda i:pixel(i,112)),(6,lambda i:pixel(223-i,112)),
+                                    (6,lambda i:pixel(112,i)),(14,lambda i:pixel(112,223-i))):
+                    ramp = [side(6+i) for i in range(width+1)]
                     self.assertEqual(ramp[0],0)
                     self.assertTrue(all(a<b for a,b in zip(ramp,ramp[1:])),ramp)
-                    self.assertAlmostEqual(ramp[7],127,delta=3)
+                    self.assertAlmostEqual(ramp[width//2],127,delta=3)
                     self.assertGreaterEqual(ramp[-1],250)
                     self.assertEqual(ramp[-1],pixel(112,112))
-                self.assertAlmostEqual(pixel(13,13),64,delta=3)
+                self.assertAlmostEqual(pixel(9,9),64,delta=3)
 
     def test_convert_and_reject_tampering(self):
         data = fixture()
