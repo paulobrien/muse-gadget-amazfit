@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { transferRate } from '../lib/voice.js'
 import { echo } from '../lib/packet.js'
 import { RETURN_FILE } from '../lib/bridge.js'
 import { createSession, LIMIT, URI } from '../lib/session.js'
@@ -409,4 +410,26 @@ test('in-flight data cannot trigger the next chunk or playback after cancel and 
   await flush()
   assert.deepEqual(d.requests, [10, 10, 3082, 2938])
   assert.equal(d.play.input.file, 'data://mic-return.opus')
+})
+
+test('audio throughput excludes phone waits and ignores invalid intervals', () => {
+  assert.equal(transferRate(1750, 4500, 4000), 3.5)
+  assert.equal(transferRate(1750, 500), 3.5)
+  assert.equal(transferRate(1750, 500, 501), 0)
+  assert.equal(transferRate(1750, 0), 0)
+  assert.equal(transferRate(1750, -500), 0)
+})
+
+test('Ask Muse shows elapsed time during connection and clears on cancel', () => {
+  const d = rig()
+  d.ready()
+  d.request = () => new Promise(() => {})
+  d.app.muse()
+  d.advance(1200)
+  assert.equal(d.state.elapsedMs, 1200)
+  assert.equal(d.state.stage, 'Connecting')
+  d.app.main()
+  assert.equal(d.state.phase, 'ready')
+  assert.equal(d.state.timing, null)
+  assert.equal(d.state.elapsedMs, 0)
 })

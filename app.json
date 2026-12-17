@@ -5,8 +5,8 @@
     "appName": "Muse Mic",
     "appType": "app",
     "version": {
-      "name": "0.3.0",
-      "code": 5
+      "name": "0.3.1",
+      "code": 6
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",

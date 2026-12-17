@@ -41,14 +41,18 @@ export async function relay(msg) {
     f.audio += msg.chunk
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
+    const start = Date.now()
     const result = await post('/turn',key,{audio:f.audio})
     f.audio = ''
     f.job = result.id
-    return f.job ? {waiting:true} : {error:result.error || 'Link phone'}
+    return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
   }
   if (msg.op === 'get' && f.job && f.offset === msg.at) {
+    let waitMs = 0
     if (!f.audio) {
+      const start = Date.now()
       const result = await post('/result',key,{id:f.job})
+      waitMs = Date.now()-start
       if (result.waiting) return {waiting:true}
       if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
       f.audio = result.audio
@@ -57,7 +61,7 @@ export async function relay(msg) {
     const chunk = f.audio.slice(f.offset,f.offset+2600)
     f.offset += chunk.length
     if (f.offset === f.audio.length && f === flight) clear()
-    return {chunk,total:f.audio.length,ms:f.ms,at:msg.at}
+    return {chunk,total:f.audio.length,ms:f.ms,at:msg.at,waitMs}
   }
   return {error:'Link lost'}
 }

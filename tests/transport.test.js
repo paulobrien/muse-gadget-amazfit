@@ -58,15 +58,22 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   settingsStorage.setItem = (_,key) => { savedKey = key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
   const sample = Buffer.from(audio).reverse()
+  // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
+  let ms = 0
+  const watchClock = class extends Date { static now() { return ms+90000 } }
+  const phoneClock = class extends Date { static now() { return ms+10000 } }
   const phone = environment({
+    Date: phoneClock,
     fetch: async ({url,headers,body}) => {
       if (url.endsWith('/link')) return {body:{key:'a'.repeat(64)}}
       assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
       if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
       if (url.endsWith('/turn')) {
+        ms += 700
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
       }
+      ms += 2000
       assert.ok(url.endsWith('/result'))
       assert.equal(JSON.parse(body).id,'job')
       return {body:polls++?{audio:sample.toString('base64'),ms:1800}:{waiting:true}}
@@ -82,6 +89,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     setImmediate(() => receive(1, copy.buffer, copy.byteLength))
   }
   peerSocket.send = data => {
+    ms += 100
     replies++
     deliver(Buffer.concat([envelope, Buffer.from(data)]))
   }
@@ -156,6 +164,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     }
   }
   const watch = environment({
+    Date: watchClock,
     __$$app$$__: { __globals__: { __scopedGlobals__: {} } }, __$$module$$__: { id: 1 },
     __$$R$$__: name => device[name] || {},
     getApp: () => ({ _options: app }),
@@ -192,6 +201,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(played, 'data://mic-return.opus')
     assert.deepEqual(new Uint8Array(files.get('mic-return.opus')), audio)
     assert.ok(shown().includes('Reply verified'))
+    assert.ok(shown().includes('Echo 24.0 kB/s'), shown().join(', '))
     tap('Delete')
     assert.equal(files.size, 0)
     const waitFor = async text => {
@@ -216,10 +226,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse reply')
     assert.deepEqual(uploaded,Buffer.from(audio))
     assert.equal(polls,2)
+    assert.ok(shown().includes('Up 18.0   Down 18.0 kB/s'), shown().join(', '))
+    assert.ok(shown().includes('5.7s total'), shown().join(', '))
     assert.equal(played,'data://muse-reply.opus')
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
     tap('Delete')
     assert.equal(files.size,0)
+    assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
   } finally {
     page?.onDestroy?.()
     app?.onDestroy?.()

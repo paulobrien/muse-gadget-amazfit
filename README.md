@@ -1,6 +1,6 @@
 # Muse Mic for Amazfit Active 3 Premium
 
-Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
+Muse Mic 0.3.1 shows transfer speeds and total response time on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to ten seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse app did not list Muse Mic under Devices even though the relay confirmed registration.
 
 ## Install and test
 
@@ -9,6 +9,10 @@ Muse Mic 0.3.0 adds single-turn voice through the paired Zepp phone, a private C
 3. Before trying voice, end other Muse calls. A new voice session can replace an existing call. Tap **Record**, ask a short question, then tap **Stop**. Use **Play local** to check the recording.
 4. Tap **Ask Muse** to send the clip. Keep both apps open. The reply should play automatically, with **Play reply** available afterwards. **Cancel** stops further watch transfers and playback. It cannot recall an uploaded question.
 5. Tap **Delete** to clear the local clips before another turn. Closing the app and opening it also attempt cleanup.
+
+During **Sending** and **Receiving**, the watch shows progress, the average audio transfer rate for that direction in decimal kB/s and the elapsed time since tapping **Ask Muse**. **Asking Muse** shows elapsed time while the reply is pending. After playback the watch keeps the total time to save the reply and the two rates until you start another transfer or delete the clip. The total includes setup, phone requests, Muse processing and transfer. It excludes recording, player startup and playback.
+
+Rates count Opus payload bytes and exclude the phone's measured waits for the relay. They include app overhead and Bluetooth acknowledgements. A dash means there is no measurable interval yet. **Echo** uses verified bytes returned over the round trip. Measurements stay in watch memory.
 
 **Phone test** is still available after recording. It sends only to the paired phone, verifies the returned bytes and plays that copy. **Reply verified** confirms the local echo. **Muse reply** identifies the separate online path.
 
@@ -41,7 +45,7 @@ npm run build
 npm run check:build
 ```
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.3.0.zpk` from `dist/Muse-Mic.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.3.1.zpk` from `dist/Muse-Mic.zab`.
 
 For a fresh QR code, sign in using `zeus login` if needed and run `npm run preview`. This uploads a fresh app build and bundled source to Zepp's developer preview service. Keep the QR private. `scripts/zeus.js` explicitly selects the app files and dependency entry points to package. The numeric app ID is a development placeholder.
 
