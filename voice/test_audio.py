@@ -30,6 +30,57 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Full):
             Reply().write(bytes(LIMIT + 10))
 
+    async def test_wait_for_input_speech_and_completion(self):
+        from types import SimpleNamespace
+        from server import Working, ResponseStarted, ResponseDone, InputSuppressed, NORMAL_IDLE, SETTLED_IDLE
+        reply = Reply()
+        reply.call = SimpleNamespace(idle_timeout=NORMAL_IDLE)
+        reply.event(Working(True))
+        reply.event(ResponseStarted('a'))
+        reply.write(bytes(1920))
+        reply.event(ResponseDone('a', 'completed'))
+        reply.event(Working(False))
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+        self.assertEqual(reply.write(self.pcm), 0)
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+        async for _ in frames(self.pcm, reply):
+            pass
+        self.assertEqual(reply.call.idle_timeout, SETTLED_IDLE)
+        reply.event(Working(True))
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+        reply.event(ResponseStarted('b'))
+        reply.event(ResponseDone('a', 'completed'))
+        reply.event(Working(False))
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+        reply.event(ResponseDone('b', 'cancelled'))
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+        reply.event(ResponseStarted('c'))
+        reply.write(self.pcm)
+        reply.event(ResponseDone('c', 'completed'))
+        self.assertEqual(reply.call.idle_timeout, SETTLED_IDLE)
+        reply.event(InputSuppressed())
+        self.assertEqual(reply.call.idle_timeout, NORMAL_IDLE)
+
+    @patch('server.LinkSession.run')
+    @patch('server.LinkSession.wait_transport_ready')
+    @patch('server.VoiceCall.run')
+    async def test_registration_required_before_audio(self, call, ready, link):
+        import asyncio
+        from server import exchange
+        import threading
+        transport = threading.Event()
+        async def connected(timeout):
+            transport.set()
+        ready.side_effect = connected
+        def blocked(*args):
+            self.assertTrue(transport.wait(2))
+            return {'error': 'Registration timeout'}
+        vm = dict(vm_id='chosen',vm_auth_token='test')
+        with patch('server.register', side_effect=blocked):
+            result = await asyncio.wait_for(exchange(self.d, vm, self.pcm, {}), 4)
+        self.assertEqual(result, {'error': 'Registration timeout'})
+        call.assert_not_called()
+
     def test_control_stays_online_and_expires(self):
         import server
         async def connected(stop):

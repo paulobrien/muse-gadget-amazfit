@@ -11,34 +11,88 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from musegadget import __version__, muse_api, server_hosts, tls
 from musegadget.link_client import DeviceDescription, LinkSession
-from musegadget.voice_call import VoiceCall, FRAME_BYTES
+from musegadget.voice_call import (VoiceCall, FRAME_BYTES, Working, ResponseStarted,
+                                   ResponseDone, PlaybackFlushed, InputSuppressed, pcm_rms)
 from audio import decode, encode
 
 logging.disable(logging.CRITICAL)
 LIMIT = 16 * 48000
+NORMAL_IDLE = 7.0
+SETTLED_IDLE = 0.95
 
 
 class Reply:
+    # This is a memory sink, not a speaker. Report zero pending samples so
+    # the SDK can drain received audio without a second real-time playback.
+    queue_bytes = LIMIT
+    queued_bytes = 0
+
     def __init__(self):
         self.audio = bytearray()
+        self.call = None
+        self.eof = self.working = self.settled = self.completed = False
+        self.open = self.cancelled = False
+        self.response_id = None
+        self.first = self.last = None
+
+    def update_timeout(self):
+        if self.call is None:
+            return
+        # A provider can finish before the last audio arrives. Leave the
+        # SDK watchdog in charge of queued audio, active turns and cleanup.
+        done = (self.eof and self.last is not None and not self.working and
+                not self.open and not self.cancelled and (self.completed or self.settled))
+        self.call.idle_timeout = SETTLED_IDLE if done else NORMAL_IDLE
+
+    def event(self, ev):
+        if isinstance(ev, Working):
+            self.working = ev.working
+            self.settled = not ev.working
+            if self.working:
+                self.completed = False
+        elif isinstance(ev, ResponseStarted):
+            self.response_id = ev.response_id
+            self.open = True
+            self.settled = self.completed = self.cancelled = False
+        elif isinstance(ev, ResponseDone):
+            if self.response_id is not None and ev.response_id != self.response_id:
+                return
+            self.open = False
+            self.completed = ev.status == 'completed'
+            self.cancelled = ev.status not in (None, 'completed')
+        elif isinstance(ev, (PlaybackFlushed, InputSuppressed)):
+            self.completed = self.settled = False
+            self.cancelled = True
+        else:
+            return
+        self.update_timeout()
 
     def flush(self):
         # Like the SDK's WAV sink, there is no pending hardware queue.
         return 0
 
     def write(self, data):
+        if pcm_rms(data) >= 300:
+            self.last = time.monotonic()
+            if self.first is None:
+                self.first = self.last
+            self.update_timeout()
         self.audio.extend(data[:LIMIT-len(self.audio)])
         if len(self.audio) == LIMIT:
             raise Full()
+        return 0
 
 
 class Full(Exception):
     pass
 
 
-async def frames(pcm):
+async def frames(pcm, reply=None):
     for i in range(0, len(pcm), FRAME_BYTES):
         yield pcm[i:i + FRAME_BYTES]
+    if reply is not None:
+        reply.eof = True
+        reply.update_timeout()
 
 
 class Presence:
@@ -85,7 +139,17 @@ def register(device, vm):
     return current.result
 
 
-async def ask(device, vm, pcm, *, presence=None):
+async def exchange(device, vm, pcm, metrics):
+    # Both transport handshakes can start together. No voice session or
+    # audio is admitted until registration has been acknowledged.
+    control = asyncio.create_task(asyncio.to_thread(register, device, vm))
+    try:
+        return await ask(device, vm, pcm, control=control, metrics=metrics)
+    finally:
+        await control
+
+
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -109,15 +173,27 @@ async def ask(device, vm, pcm, *, presence=None):
             while not task.done() and time.monotonic() < presence.until:
                 await asyncio.wait([task],timeout=1)
             return {'status': 'registered'}
+        if control is not None:
+            registration = await control
+            if registration.get('status') != 'registered':
+                return registration
         if pcm is None:
             return {'status': 'ready'}
         stage = 'voice'
-        call = VoiceCall(link, device_id=node, half_duplex=True, idle_timeout=7,
-                         overall_timeout=35, cleanup_timeout=3)
+        started = time.monotonic()
+        call = VoiceCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
+                         overall_timeout=35, cleanup_timeout=3, on_event=reply.event)
+        reply.call = call
         try:
-            await call.run(frames(pcm), reply)
+            await call.run(frames(pcm,reply), reply)
         except Full:
             pass
+        finally:
+            reply.call = None
+        if metrics is not None and reply.last is not None:
+            metrics.update(firstAudioMs=round(1000*(reply.first-started)),
+                           tailMs=round(1000*(time.monotonic()-reply.last)),
+                           settled=call.idle_timeout == SETTLED_IDLE)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -151,7 +227,8 @@ def failure_code(exc):
 
 def turn(payload):
     if payload.get('health') is True:
-        return {'version':4}
+        return {'version':5}
+    start = time.monotonic()
     probe = payload.get('probe') is True
     pcm = None
     if not probe:
@@ -176,12 +253,13 @@ def turn(payload):
     if len(matches) != 1:
         return {'error': 'Check Muse VM'}
     try:
-        control = register(d,matches[0])
-        if control.get('status') != 'registered':
-            return control
-        result = asyncio.run(ask(d, matches[0], pcm))
-        if probe:
+        metrics = {}
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics))
+        if probe and result.get('status') == 'ready':
             result['registered'] = True
+        if 'audio' in result:
+            metrics['engineMs'] = round(1000*(time.monotonic()-start))
+            result['timings'] = metrics
         return result
     except Exception as exc:
         reason = str(exc) if str(exc) in ('auth_rejected','forbidden','unreachable','unpaired') else failure_code(exc)

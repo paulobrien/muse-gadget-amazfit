@@ -62,7 +62,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 4) {
+          if ((await this.engine({health:true})).version !== 5) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -74,7 +74,7 @@ export class Room extends DurableObject {
     }
     if (path === '/admin/test') {
       const answer = await this.engine({audio:'AA=='})
-      return send({codec:answer.error === 'Clip format'})
+      return send({codec:answer.error === 'Clip format',engineVersion:(await this.engine({health:true})).version})
     }
     const body = await req.json()
     if (path === '/admin/phone') {
@@ -105,15 +105,25 @@ export class Room extends DurableObject {
       const job = this.job
       if (!job || job.id !== body.id || job.user !== fingerprint || job.expires <= Date.now())
         return send({error:'Reply expired'})
-      if (!job.result) return send({waiting:true})
+      if (!job.result) {
+        // Keep this request open briefly so a ready reply can leave immediately.
+        // The watch RPC allows 12.5 seconds including the phone connection.
+        let timer
+        try {
+          await Promise.race([job.pending, new Promise(resolve => { timer = setTimeout(resolve,3500) })])
+        } finally { clearTimeout(timer) }
+        if (job !== this.job || job.expires <= Date.now()) return send({error:'Reply expired'})
+        if (!job.result) return send({waiting:true})
+      }
       this.job = null
       return send(job.result)
     }
     if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
     if (typeof body.audio !== 'string' || !body.audio || body.audio.length > 131072) return send({error:'Clip size'})
     this.lock = true
-    const job = this.job = {id:random(),user:fingerprint,expires:Date.now()+105000}
-    this.ctx.waitUntil(this.run(job,current,body.audio))
+    const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+105000}
+    job.pending = this.run(job,current,body.audio)
+    this.ctx.waitUntil(job.pending)
     return send({id:job.id})
   }
 
@@ -139,7 +149,8 @@ export class Room extends DurableObject {
   async run(job,current,audio) {
     try {
       const result = await this.invoke(current,{audio})
-      this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply'}
+      this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
+        timings:result.timings,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?
         {audio:result.audio,ms:result.ms} : {error:result.error || 'No reply'}
     } catch {

@@ -43,4 +43,32 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 - Verify the public health response, rejection of unauthorised requests, phone challenge and authenticated container test. The container test rejects malformed synthetic input before looking up a VM.
 - The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
 - The live synthetic test returned 3960 ms of Opus audio. The separate hardware test confirmed playback on the Active 3 Premium, with the relay reporting `reply`. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
-- The SDK sends the recorded question at speaking speed. The relay buffers the reply until the call finishes, with a seven-second inactivity timeout. The phone polls for the result every 1.2 seconds. A cold container may add time. No per-stage timings were captured in this test. The prototype intentionally caps the response and does not keep a call open between questions.
+
+## Reply latency
+
+The watch and phone still run 0.3.0. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The SDK sends input at speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.
+
+The SDK normally waits seven seconds for inactivity. After input ends, the relay requires audible output and a completion or settlement signal before using a 950 ms idle window. Open, cancelled and working responses keep the longer wait. The SDK still handles late audio, active turns and end-call acknowledgement. An unusually long gap after a completion signal could still clip the end of a reply.
+
+The phone leaves up to 1.2 seconds between polls. The Worker can hold each authenticated result request for up to 3.5 seconds and return as soon as the reply is ready. A timeout leaves the answer available to the next poll.
+
+Run the same scripted exchange through the SDK with networking disabled, using the Docker image built above.
+
+```powershell
+Get-Content -Raw voice/benchmark.py | docker run --rm -i --network none muse-watch-voice:local python -B -
+```
+
+In a local replay, the previous relay (decb4ef) took 8.88 s and this version took 1.85 s. The 1.4 s reply included a final 400 ms chunk delivered 350 ms after completion. The test checks the entire encoded reply and the call teardown. This measures SDK behaviour in a scripted exchange and excludes cloud startup, Muse processing and Bluetooth.
+
+One live synthetic test on a warm, registered version 5 relay took 9.966 s in the Worker for a 3.920 s spoken answer. The first audible chunk arrived 3.948 s after voice call setup began. Call closure took 1.505 s after the last audible chunk. The short idle window was active. The earlier live test recorded only the reply length, so there is no paired live latency comparison.
+
+The local admin check below includes timings for the last watch request while the Worker object is still in memory. It returns no audio or transcripts.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('check',{}))"
+```
+
+- `relayMs` measures the Worker job through receipt of the answer, including container startup if needed.
+- `engineMs` measures the successful container request, including the VM lookup, connection, voice turn and encoding.
+- `firstAudioMs` starts at voice call setup and ends with the first audible output. `tailMs` runs from the last audible output to SDK call closure. `settled` indicates whether the short idle window was selected.
+- Watch recording, Bluetooth transfer, phone polling and local playback are outside these timings.
