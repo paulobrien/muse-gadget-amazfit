@@ -43,7 +43,7 @@ npm run build
 npm run check:build
 ```
 
-The integration test uses Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.2.0.zpk` from `dist/Muse-Mic.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.2.0.zpk` from `dist/Muse-Mic.zab`.
 
 For a fresh QR code, sign in using `zeus login` if needed and run `npm run preview`. This uploads a fresh app build and bundled source to Zepp's developer preview service. Keep the QR private. `scripts/zeus.js` explicitly selects the app files and dependency entry points to package. The numeric app ID is a development placeholder.
 

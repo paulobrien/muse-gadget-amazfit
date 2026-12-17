@@ -1,5 +1,6 @@
 // Zeus also bundles intermediate sources. Keep docs, tests and local files out.
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { copyFileSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { transformSync } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -19,7 +20,18 @@ const files = [
 try {
   for (const file of files) {
     mkdirSync(dirname(join(stage, file)), { recursive: true })
-    copyFileSync(join(root, file), join(stage, file))
+    // The device preview compiler accepts older JS than the release compiler.
+    // Lower ZML class fields and optional chaining only in the temporary copy.
+    const src = join(root, file)
+    const dst = join(stage, file)
+    if (file.startsWith('node_modules/') && file.endsWith('.js')) {
+      const output = transformSync(readFileSync(src, 'utf8'), {
+        target: 'es2019', format: 'esm', sourcefile: file
+      })
+      writeFileSync(dst, output.code)
+    } else {
+      copyFileSync(src, dst)
+    }
   }
   const command = mode === 'build' ? 'zeus build' : 'zeus preview -t "Amazfit Active 3 Premium"'
   const run = spawnSync(command, { cwd: stage, stdio: 'inherit', shell: true })

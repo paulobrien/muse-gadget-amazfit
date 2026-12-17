@@ -14,5 +14,8 @@
   },
   "dependencies": {
     "@zeppos/zml": "0.0.50"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   }
 }

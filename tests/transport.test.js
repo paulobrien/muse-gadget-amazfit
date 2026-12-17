@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { transformSync } from 'esbuild'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createContext, SourceTextModule, SyntheticModule } from 'node:vm'
@@ -20,9 +21,16 @@ function environment(globals, native = {}) {
     if (!cache.has(src)) {
       const opts = { context, identifier: src }
       const stub = native[name]
+      let code
+      if (!stub) {
+        code = readFileSync(new URL(src), 'utf8')
+        if (name.startsWith('@zeppos/zml/')) {
+          code = transformSync(code, { target: 'es2019', format: 'esm' }).code
+        }
+      }
       const mod = stub ? new SyntheticModule(Object.keys(stub), function () {
         for (const key in stub) this.setExport(key, stub[key])
-      }, opts) : new SourceTextModule(readFileSync(new URL(src), 'utf8'), opts)
+      }, opts) : new SourceTextModule(code, opts)
       cache.set(src, mod)
     }
     return cache.get(src)
