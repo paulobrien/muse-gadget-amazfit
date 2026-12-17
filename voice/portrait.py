@@ -89,26 +89,38 @@ def accent_pair(rgb):
     return pastel(main,0.49) + pastel(other,0.38)
 
 
-def sheet(data, key):
+def sheet(data, key, edge=176):
+    if edge not in (176, 224):
+        raise ValueError('Invalid cell size')
     stream, count = idle(data, key)
     step = min(4, count//12)
-    # Twelve 176px cells. The phone converts this one PNG for its paired target.
+    # Pad each complete pose before tiling so a neighbour can't bleed into it.
+    layout = 'scale=212:212,pad=224:224:6:6:black' if edge == 224 else 'scale=176:176'
     command = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
                '-protocol_whitelist','pipe','-max_pixels','36864','-f','h264','-i','pipe:0',
-               '-an','-vf',f"select='not(mod(n,{step}))',scale=176:176,tile=3x4",
+               '-an','-vf',f"select='not(mod(n,{step}))',{layout},tile=3x4",
                '-frames:v','1','-c:v','png','-pix_fmt','rgb24','-f','image2pipe','pipe:1']
     raw = subprocess.run(command,input=stream,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                          check=True,timeout=8).stdout
-    if not raw.startswith(b'\x89PNG\r\n\x1a\n') or struct.unpack_from('>II',raw,16)!=(528,704):
+    if not raw.startswith(b'\x89PNG\r\n\x1a\n') or struct.unpack_from('>II',raw,16)!=(edge*3,edge*4):
         raise ValueError('Invalid sheet')
     # Sample the same twelve frames without modifying the PNG transfer.
-    result = {'png':base64.b64encode(raw).decode('ascii')}
+    result = {'edge':edge,'png':base64.b64encode(raw).decode('ascii')}
     try:
         sample = command[:command.index('-vf')] + [
-            '-vf', f"select='not(mod(n,{step}))',scale=24:24",
+            '-vf', f"select='not(mod(n,{step}))'" + ('' if edge == 224 else ',scale=24:24'),
             '-frames:v','12','-pix_fmt','rgb24','-f','rawvideo','pipe:1']
         rgb = subprocess.run(sample, input=stream, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, check=True, timeout=4).stdout
+        if edge == 224 and len(rgb) == 12*192*192*3:
+            # Report only an aggregate of bright side contacts above the hem.
+            stride = 192*3
+            result['sideFrames'] = sum(
+                sum(max(rgb[i:i+3]) >= 45 for y in range(172)
+                    for i in (base+y*stride, base+(y+1)*stride-3)) >= 3
+                for base in range(0, len(rgb), 192*stride))
+            rgb = b''.join(rgb[i:i+3] for y in range(4, 12*192, 8)
+                           for i in range(y*stride+12, (y+1)*stride, 24))
         result['palette'] = accent_pair(rgb)
     except (subprocess.SubprocessError, OSError):
         pass  # The artwork can still be used with the default colours.

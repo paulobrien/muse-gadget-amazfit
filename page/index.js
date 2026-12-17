@@ -104,7 +104,7 @@ Page(BasePage({
         request:data=>this.request(data,{timeout:5000}),
         every:(fn,ms)=>setInterval(fn,ms),cancel:id=>clearInterval(id),
         listen:fn=>inbox.on(event,fn),unlisten:fn=>inbox.off(event,fn),
-        next:()=>inbox.getNextFile(),display:src=>render.display(src)
+        next:()=>inbox.getNextFile(),display:(src,edge)=>render.display(src,edge)
       })
     } catch (_) { render.avatarStatus('Avatar unavailable') }
   },

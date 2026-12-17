@@ -80,7 +80,7 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   room.engine = async args => {
     assert.equal(atob(args.idle),'pack')
     assert.equal(args.key,source)
-    return {png:'iVBORw0KGgo=',palette:'abc123ff9911'}
+    return {png:'iVBORw0KGgo=',edge:args.edge,sideFrames:0,palette:'abc123ff9911'}
   }
   const get = id=>room.fetch(new Request('https://test/portrait',
     {headers:{Authorization:'Bearer '+key,'X-Muse-Revision':id}}))
@@ -94,8 +94,18 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   const themed=await post('avatar',{theme:true,revision})
   assert.equal(themed.palette,'abc123ff9911')
   assert.equal(themed.revision,revision)
+  const large=await post('avatar',{theme:true,edge:224,revision})
+  assert.equal(large.edge,224)
+  assert.match(large.revision,/^[a-f0-9]{64}$/)
+  assert.notEqual(large.revision,revision)
+  assert.equal((await get(large.revision)).status,200)
+  assert.equal((await get(revision)).status,200)
+  assert.deepEqual(await post('admin/probe',{avatar:true,edge:224,theme:true}),
+    {avatar:'ready',edge:224,bytes:8,sideFrames:0,theme:true})
+  assert.equal((await post('avatar',{edge:999})).revision,revision)
   storage.set('phone',(await digest(key)).slice(0,12))
   assert.equal((await get(revision)).status,403)
+  assert.equal((await get(large.revision)).status,403)
   assert.equal((await post('avatar',{})).error,'Access denied')
 })
 

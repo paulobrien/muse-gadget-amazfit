@@ -1,4 +1,5 @@
 """Local avatar sync checks. Run in the voice container with networking disabled."""
+import base64
 import hashlib
 import struct
 import subprocess
@@ -34,6 +35,28 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(source_key(response),KEY)
         response['result']['avatar']['image']['light']='https://example.invalid/'
         self.assertIsNone(source_key(response))
+
+    def test_margin_on_every_pose(self):
+        data = fixture()
+        with self.assertRaises(ValueError):
+            sheet(data, KEY, 512)
+        rendered = sheet(data, KEY, 224)
+        self.assertEqual(rendered['edge'], 224)
+        self.assertEqual(rendered['sideFrames'], 12)
+        self.assertRegex(rendered['palette'], r'^[a-f0-9]{12}$')
+        png = base64.b64decode(rendered['png'])
+        self.assertEqual(struct.unpack_from('>II', png, 16), (672, 896))
+        rgb = subprocess.check_output([get_ffmpeg_exe(), '-v', 'error', '-f', 'image2pipe',
+            '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], input=png)
+        self.assertEqual(len(rgb), 672*896*3)
+        for y in range(896):
+            row = rgb[y*672*3:(y+1)*672*3]
+            if not 6 <= y%224 < 218:
+                self.assertFalse(any(row))
+            else:
+                for x in range(0, 672*3, 224*3):
+                    self.assertFalse(any(row[x:x+18] + row[x+218*3:x+224*3]))
+                    self.assertTrue(any(row[x+18:x+218*3]))
 
     def test_convert_and_reject_tampering(self):
         data = fixture()

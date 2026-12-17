@@ -101,7 +101,7 @@ function bounded(task, ms) {
   })
 }
 async function refresh(key,msg,job) {
-  const response = await bounded(post('/avatar',key,{revision:msg.revision,theme:true}),60000)
+  const response = await bounded(post('/avatar',key,{revision:msg.revision,theme:true,edge:224}),60000)
   if (response.error || flight) { job.stage='busy'; return }
   const revision = response.revision
   if (!/^[a-f0-9]{64}$/.test(revision)) { job.stage='pending'; return }
@@ -109,6 +109,7 @@ async function refresh(key,msg,job) {
   job.revision=revision
   if (revision===msg.revision) { job.stage='current'; return }
   const slot = msg.slot
+  const edge = response.edge===224 ? 224 : 176
   job.stage='download'
   const name='muse-'+slot+'.png'
   const target='data://download/'+name
@@ -168,10 +169,10 @@ async function refresh(key,msg,job) {
   }
   const rawSize=result && (result.options && result.options.size || result.size)
   const size=Number(rawSize) || 0
-  if (size<0 || size>1600000) { job.stage='size'; return }
+  if (size<0 || size>(edge===224 ? 2457600 : 1600000)) { job.stage='size'; return }
   job.stage='outbox'
   const outbox = transferFile.getOutbox ? transferFile.getOutbox() : transferFile.outbox
-  const file = outbox.enqueueFile(path,{type:'muse',slot,revision,size,palette:job.palette})
+  const file = outbox.enqueueFile(path,{type:'muse',slot,revision,size,edge,palette:job.palette})
   if (!file || !file.on) { job.stage='outboxError'; return }
   job.stage='transfer'
   await new Promise(resolve=>{

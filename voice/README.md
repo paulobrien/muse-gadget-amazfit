@@ -124,7 +124,9 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
-## Avatar relay in 0.4.0
+## Avatar relay
+
+From 0.4.8 the phone requests `edge: 224` on POST /avatar. The converter fits the complete 192-pixel source into 212 pixels, adds a six-pixel black margin on each side and tiles twelve poses into one 672 × 896 PNG. Older clients continue to receive a 528 × 704 sheet. The two formats have independent revision hashes and caches. The authenticated avatar probe accepts the same option and reports how many sampled poses have at least three bright side pixels above the bottom 20 rows. This helps distinguish source framing from watch layout. No image is included in the probe response.
 
 Deploy the matching Worker and container together. Version 0.4.1 requires engine version 7. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
 

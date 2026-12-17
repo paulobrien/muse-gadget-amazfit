@@ -1,6 +1,6 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.7 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.8 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and plays up to sixteen seconds of reply audio. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
 ## Experimental reply streaming
 
@@ -55,7 +55,9 @@ The phone uses the [path returned by the downloader](https://docs.zepp.com/docs/
 
 The phone [converts the image](https://docs.zepp.com/docs/reference/side-service-api/image-convert/) and [sends one file](https://docs.zepp.com/docs/reference/side-service-api/transfer-file/) holding twelve frames. The watch switches between two file slots after checking the incoming revision, path, slot and size. The relay verifies the PNG dimensions. The watch also checks dimensions when [getImageInfo](https://docs.zepp.com/docs/reference/device-app-api/newAPI/ui/getImageInfo/) can read a downloaded file. The synced loop uses the black background in the ESP32 pack and plays at four frames per second. It replaces the bundled loop while keeping the watch controls and activity effects. The avatar cache persists independently of audio cleanup. Removing a recording does not delete the avatar. Treat the phone and watch as personal devices.
 
-Before wider use, verify on hardware that Zepp can convert the 528 × 704 sheet, that the transferred file is readable via `data://`, and that the image widget crops each frame correctly. Test a second launch offline, an interrupted update and a new outfit. Local tests simulate these platform APIs.
+In 0.4.8 the idle heading gives way to a 224 × 224 avatar. Each pose keeps its full aspect ratio and has a six-pixel black margin. Both sparkle widgets sit behind the avatar and leave another six pixels clear on either side. Record sits 14 pixels above the lower controls. The watch can keep showing its previous 176-pixel animation until it receives the larger one.
+
+Before wider use, verify on hardware that Zepp can convert the 672 × 896 sheet, that the transferred file is readable via `data://`, and that the image widget crops each frame correctly. Test a second launch offline, an interrupted update and a new outfit. Local tests simulate these platform APIs.
 
 ## What crosses Bluetooth
 
@@ -75,9 +77,9 @@ npm run build
 npm run check:build
 ```
 
-The launcher uses a 124 × 124 PNG. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
+The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.7.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.8.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 

@@ -94,7 +94,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 12) {
+          if ((await this.engine({health:true})).version !== 13) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -110,9 +110,12 @@ export class Room extends DurableObject {
         if (options.avatar === true) {
           // Exercise the same lookup and conversion without exposing the revision or image.
           const diagnostic = {avatar:'identity unavailable'}
-          const id = await this.updatePicture(current,null,diagnostic)
-          return send(id ? {avatar:'ready',bytes:this.picture.data.byteLength,
-            ...(options.theme ? {theme:!!this.picture.palette} : {})} : diagnostic)
+          const edge = options.edge===224 ? 224 : 176
+          const id = await this.updatePicture(current,null,diagnostic,edge)
+          const pic = edge===224 ? this.largePicture : this.picture
+          return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,
+            ...(edge===224 ? {edge,sideFrames:pic.sideFrames} : {}),
+            ...(options.theme ? {theme:!!pic.palette} : {})} : diagnostic)
         }
         const result = await this.invoke(current,{probe:true})
         return send({status:result.status,registered:result.registered,error:result.error,
@@ -148,15 +151,20 @@ export class Room extends DurableObject {
       // Never authorise an image from a short link code. The client cannot choose an R2 key.
       if (!current || allowed !== fingerprint) return reject()
       if (path === '/portrait') {
-        const pic = this.picture
-        if (!pic || pic.expires <= Date.now() || req.headers.get('X-Muse-Revision') !== pic.id) return reject()
+        const revision = req.headers.get('X-Muse-Revision')
+        const pic = [this.picture,this.largePicture].find(item=>item && item.id===revision)
+        if (!pic || pic.expires <= Date.now()) return reject()
         return new Response(pic.data, {headers:{'content-type':'image/png','cache-control':'private, no-store'}})
       }
       if (this.lock) return busy()
-      if (!this.refresh) this.refresh = this.updatePicture(current,body.theme===true ? null : body.revision).finally(()=>{ this.refresh=null })
-      const id = await this.refresh
+      const edge = body.edge===224 ? 224 : 176
+      const pending = edge===224 ? 'largeRefresh' : 'refresh'
+      if (!this[pending]) this[pending] = this.updatePicture(current,body.theme===true ? null : body.revision,{},edge)
+        .finally(()=>{ this[pending]=null })
+      const id = await this[pending]
+      const pic = edge===224 ? this.largePicture : this.picture
       if (await store.get('phone') !== fingerprint) return reject()
-      return send({revision:id,palette:body.theme===true && this.picture?.id===id ? this.picture.palette : undefined})
+      return send({revision:id,edge:edge===224 ? edge : undefined,palette:body.theme===true && pic?.id===id ? pic.palette : undefined})
     }
     if (allowed !== fingerprint && allowed !== code) return send({code})
     if (allowed === code) await store.put('phone',fingerprint)
@@ -203,13 +211,14 @@ export class Room extends DurableObject {
     return send({id:job.id})
   }
 
-  async updatePicture(current, installed, diagnostic={}) {
+  async updatePicture(current, installed, diagnostic={}, edge=176) {
+    const slot = edge===224 ? 'largePicture' : 'picture'
     // Only this VM's canonical image and revision may select a cached clip.
     // Identity lookups never rotate tokens or register another control connection.
     const {key} = await this.invoke(current,{portrait:true})
     if (!keyPattern.test(key)) return null
-    const id = await digest('watch-sheet-v1/'+key)
-    if (id === installed || (this.picture?.id===id && this.picture.expires>Date.now())) return id
+    const id = await digest((edge===224 ? 'watch-sheet-v2-224/' : 'watch-sheet-v1/')+key)
+    if (id === installed || (this[slot]?.id===id && this[slot].expires>Date.now())) return id
     diagnostic.avatar='clip pending'
     const file = await this.env.PACKS.get('v1/idle/v2/'+key+'/clip-0.mav')
     if (!file || file.size > 1048576) { await file?.body?.cancel(); return null }
@@ -217,11 +226,12 @@ export class Room extends DurableObject {
     let raw=''
     for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
     diagnostic.avatar='conversion failed'
-    const {png,palette} = await this.engine({key,idle:btoa(raw)})
-    if (!png || png.length>1600000 || !png.startsWith('iVBOR')) return null
-    const picture = {id, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
-    this.picture=picture
-    setTimeout(()=>{ if (this.picture===picture) this.picture=null },300000)
+    const {png,palette,edge:actual,sideFrames} = await this.engine({key,idle:btoa(raw),edge})
+    if (edge===224 && actual!==edge) return null
+    if (!png || png.length>(edge===224 ? 2500000 : 1600000) || !png.startsWith('iVBOR')) return null
+    const picture = {id, sideFrames, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    this[slot]=picture
+    setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
     return id
   }
 

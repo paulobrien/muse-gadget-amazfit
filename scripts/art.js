@@ -132,7 +132,9 @@ export async function makeArt(dest, clip) {
   const data = clip ? decode(clip) : null
   for (let i=0;i<count;i++) {
     const input = data ? await portrait(data,i) : comet(i*Math.PI*2/count)
-    await sharp(moon).composite([{input}]).removeAlpha().png().toFile(join(folder,'frame_'+i+'.png'))
+    const full=await sharp(moon).composite([{input}]).removeAlpha().png().toBuffer()
+    await sharp(full).resize(212,212).extend({top:6,left:6,bottom:6,right:6,
+      background:'#000000'}).png().toFile(join(folder,'frame_'+i+'.png'))
   }
   for(const kind of ['calm','listen','think','speak','tap']){
     for(let i=0;i<(kind==='calm'?1:kind==='tap'?4:5);i++){

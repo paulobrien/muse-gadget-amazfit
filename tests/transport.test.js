@@ -95,7 +95,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     fetch: async ({url,headers,body}) => {
       if (url.endsWith('/link')) return {body:{key:'a'.repeat(64)}}
       assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
-      if (url.endsWith('/avatar')) return {body:{revision,palette:'ff99aa94ecff'}}
+      if (url.endsWith('/avatar')) {
+        assert.equal(JSON.parse(body).edge,224)
+        return {body:{revision,edge:224,palette:'ff99aa94ecff'}}
+      }
       if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
       if (url.endsWith('/turn')) {
         ms += 700
@@ -260,6 +263,22 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     page.onInit()
     page.build()
     const face = widgets.find(w=>w.type===5)
+    const [left,right] = widgets.filter(w=>w.type===4)
+    function checkForeground(portrait) {
+      assert.equal(portrait.w,224)
+      assert.equal(portrait.h,224)
+      assert.ok(widgets.indexOf(left)<widgets.indexOf(portrait))
+      assert.ok(widgets.indexOf(right)<widgets.indexOf(portrait))
+      assert.ok(portrait.x-left.x-left.w>=6 && right.x-portrait.x-portrait.w>=6)
+    }
+    checkForeground(face)
+    assert.ok(!shown().includes('Muse'))
+    const record = widgets.find(w=>w.text==='Record')
+    for (const w of widgets.filter(w=>w.visible && w.type===1)) {
+      if (w!==record) assert.ok(w.y-record.y-record.h>=14)
+      const dx=Math.abs(w.x+w.w/2-233)+(w.w-w.h)/2
+      assert.ok(Math.hypot(dx,w.y+w.h/2-233)+w.h/2<=233)
+    }
     assert.equal(face.anim_size,30)
     assert.equal(face.anim_status,1)
     assert.equal(face.anim_prefix,'frame')
@@ -409,6 +428,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     const sheet=widgets.find(w=>w.src==='data://cached-muse-0.png')
     assert.equal(widgets.find(w=>w.text==='Record').normal_color,0xff99aa)
     assert.ok(sheet)
+    checkForeground(sheet)
     drag(sheet,65,89)
     assert.equal(level,40)
     assert.ok(shown().includes('Volume 40%'))
@@ -419,7 +439,9 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(players,1)
     await new Promise(resolve=>setTimeout(resolve,26))
     assert.ok(sheet.pos_x<0 || sheet.pos_y<0)
-    assert.ok(shown().includes('Muse'))
+    assert.equal(Math.abs(sheet.pos_x)%224,0)
+    assert.equal(Math.abs(sheet.pos_y)%224,0)
+    assert.ok(!shown().includes('Muse'))
     assert.ok(shown().includes('Avatar updated'))
     page.onDestroy()
     offline=true
@@ -431,6 +453,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     const restored=widgets.slice(previous)
     assert.ok(restored.length>5,'Page reinitialised')
     assert.ok(restored.some(w=>w.src==='data://cached-muse-0.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
+    checkForeground(restored.find(w=>w.src==='data://cached-muse-0.png'))
     assert.equal(restored.find(w=>w.text==='Record').normal_color,0xff99aa)
   } finally {
     page?.onDestroy?.()
