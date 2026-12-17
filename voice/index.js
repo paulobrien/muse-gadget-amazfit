@@ -18,6 +18,8 @@ const pathOf = req => new URL(req.url).pathname
 const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /,'')
 // Relay deployment setting only. A phone cannot override the input speed.
 const inputSpeed = 64
+// The adaptive flag identifies clients that support relay-selected rates.
+const replyKbps = 10
 const maxQuestion = 288 * 1024 / 3 * 4 // base64 bytes
 const appPaths = ['/timing','/status','/turn','/result','/avatar','/portrait']
 const adminPaths = ['/admin/metrics','/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
@@ -112,7 +114,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 23) {
+          if ((await this.engine({health:true})).version !== 24) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -126,19 +128,20 @@ export class Room extends DurableObject {
               if (!seals++) head=ms
             }
           }
-          accept(await this.engine({stream:true,streamTest:true,early:true,replyKbps:14},accept))
-          return send({closedFiles:seals,headMs:head,totalMs:ms})
+          const last=await this.engine({stream:true,streamTest:true,early:true,replyKbps},accept)
+          accept(last)
+          return send({closedFiles:seals,headMs:head,totalMs:ms,replyKbps:last.replyKbps})
         }
         if (options.streamTest===true) {
           let first, firstMs
-          const last=await this.engine({stream:true,streamTest:true},clip=>{
+          const last=await this.engine({stream:true,streamTest:true,replyKbps},clip=>{
             if (clip.part===0 && clip.audio && clip.growing===true) {
               first=Date.now()
               firstMs=clip.ms
             }
           })
           return send({stream:!!first && last.part===1 && !!last.audio, growing:last.growing===true,
-            firstMs,finalMs:last.ms,leadMs:first ? Date.now()-first : 0})
+            firstMs,finalMs:last.ms,replyKbps:last.replyKbps,leadMs:first ? Date.now()-first : 0})
         }
         if (options.avatar === true) {
           // Exercise the same lookup and conversion without exposing the revision or image.
@@ -429,11 +432,7 @@ export class Room extends DurableObject {
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
-      const rate={}
-      if (job.growing && job.adaptive) {
-        try { rate.replyKbps=this.metrics().replyKbps() }
-        catch (_) { /* engine defaults to full quality without history */ }
-      }
+      const rate=job.growing && job.adaptive ? {replyKbps} : {}
       const result = await this.invoke(current,{audio,inputSpeed,...rate,stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {})},job.stream ? onClip : null,job)
       if ((count || result.growing) && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',

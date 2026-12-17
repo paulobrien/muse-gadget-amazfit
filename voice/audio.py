@@ -47,7 +47,7 @@ def decode(data):
 @contextmanager
 def encoder(kbps=18):
     """One Opus state across complete packets until the final flush."""
-    if type(kbps) is not int or kbps not in (14, 16, 18):
+    if type(kbps) is not int or kbps not in (10, 14, 16, 18):
         raise ValueError("Invalid reply rate")
     handle = lib.opus_encoder_create(24000, 1, 2048, None)
     if not handle:

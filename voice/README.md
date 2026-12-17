@@ -161,11 +161,11 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
-## Engine 23 and watch 0.4.27
+## Engine 24 and watch 0.4.27
 
-A growing reply with adaptive=true may use a lower Opus bitrate based on recent watch download speeds. The Worker selects the rate once per turn. A phone cannot specify the rate directly. Engine 23 accepts only 14, 16 or 18 kbps and defaults to 18. History failures also select 18. The engine reports replyKbps in the timing record under the existing retention rules. Older builds retain the full rate. See [the selection rule and synthetic comparison](../docs/streaming.md).
+The existing adaptive=true field indicates that the client accepts a relay-selected rate. The Worker sets replyKbps to 10 for those growing replies, regardless of previous transfer speed. Other clients keep the 18 kbps default. The phone cannot set a numeric bitrate. The engine reports the selected rate in timing history. The watch recorder and input pacing are unchanged.
 
-The authenticated Fast audio probe now exercises 14 kbps, with the same file durations as before. The standard probe uses 18 kbps. Both use generated audio and skip Muse.
+Both authenticated streamTest probes should return replyKbps equal to 10 on engine 24. The Fast probe still expects two closed files with a 4740 ms first file and 8800 ms total. The probes use generated audio and skip Muse. See [the listening comparison](../docs/streaming.md).
 
 ## Engine 22 and watch 0.4.26
 

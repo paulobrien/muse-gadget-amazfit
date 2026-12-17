@@ -10,7 +10,7 @@ Before asking Muse, the watch looks at activity flags in complete mono SILK or h
 
 The linked phone starts its status check when recording begins. Audio stays on the watch until recording ends. For longer questions, the watch can send a second block while it waits for the first acknowledgement. Both ends must support this. The final block waits for all earlier confirmations.
 
-Reply audio normally uses 18 kbps Opus. Engine 23 can lower this to 16 or 14 kbps after repeated slow downloads. The rate stays fixed for the entire reply, including both files in Fast mode. Earlier apps keep 18 kbps. See [delivery measurements](docs/streaming.md) for thresholds and test conditions.
+Engine 24 sends replies at 10 kbps Opus to 0.4.27 in standard and Fast mode. The target stays fixed even on slow links. Earlier apps keep 18 kbps. See [delivery measurements](docs/streaming.md) for the listening comparison and test conditions.
 
 ## Trying earlier playback
 

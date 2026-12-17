@@ -530,7 +530,7 @@ def failure_code(exc):
 
 def turn(payload, emit=None):
     kbps = payload.get('replyKbps', 18)
-    if type(kbps) is not int or kbps not in (14, 16, 18):
+    if type(kbps) is not int or kbps not in (10, 14, 16, 18):
         return {'error': 'Invalid reply rate'}
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
@@ -539,15 +539,15 @@ def turn(payload, emit=None):
                 clips = EarlyFile(emit, first, tail)
                 pcm = bytearray(b'\x40\x20'*108000 + bytes(19200) + b'\x40\x20'*93600)
                 clips.push(pcm)
-                return clips.take(pcm, len(pcm))
+                return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
         with encoder(kbps) as packets:
             clips = GrowingFile(emit, packets)
             pcm = bytearray(48000)
             clips.send_pending(pcm)
             time.sleep(0.5)
-            return clips.take(pcm, len(pcm))
+            return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':23}
+        return {'version':24}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))

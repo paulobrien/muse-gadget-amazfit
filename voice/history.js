@@ -34,24 +34,13 @@ export class TurnHistory {
     const set=await this.store.getAlarm()
     if (set===null || set>due) await this.store.setAlarm(due)
   }
-  replyKbps(now=Date.now()) {
-    // Two recent slow downloads are required. One poor sample, missing
-    // reports or an idle day cannot force a lower quality on their own.
-    const rows=this.sql.exec(`SELECT watch FROM turn_metrics
-      WHERE minute > ? AND outcome='reply' AND watch IS NOT NULL
-      ORDER BY seq DESC LIMIT 3`,Math.floor((now-DAY)/60000)).toArray()
-    const rates=rows.map(r=>JSON.parse(r.watch).down)
-      .filter(n=>valid(n,10000) && n>0).sort((a,b)=>a-b)
-    if (rates.length<2) return 18
-    return rates[1]<3.5 ? 14 : rates[1]<4.5 ? 16 : 18
-  }
   record(job,last,now=Date.now()) {
     const relay={}
     copyMs(relay,last,['firstClipMs','relayMs'])
     if (relay.relayMs==null && valid(now-job.startedAt)) relay.relayMs=now-job.startedAt
     const t=last?.timings
     copyMs(relay,t,durations)
-    if ([14,16,18].includes(t?.replyKbps)) relay.replyKbps=t.replyKbps
+    if ([10,14,16,18].includes(t?.replyKbps)) relay.replyKbps=t.replyKbps
     for (const field of ['controlReused','endAck','drained','settled','limited']) {
       if (typeof t?.[field]==='boolean') relay[field]=t[field]
     }

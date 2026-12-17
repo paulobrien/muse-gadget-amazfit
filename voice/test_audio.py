@@ -163,7 +163,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             result = turn(dict(self.payload, inputSpeed=invalid))
             self.assertEqual(result['error'], 'Invalid input speed')
         exchange.assert_not_awaited()
-        for rate in (14, 16, 18):
+        for rate in (10, 14, 16, 18):
             result = turn(dict(self.payload, continuous=True, growing=True, replyKbps=rate), lambda p: None)
             self.assertEqual(exchange.await_args.kwargs['kbps'], rate)
             self.assertEqual(result['timings']['replyKbps'], rate)
