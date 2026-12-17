@@ -1,0 +1,49 @@
+# Progressive voice on Zepp OS
+
+## Current decision
+
+Keep complete-file playback as the default until a closed-file experiment passes on the physical watch. Prior builds that appended audio under the open decoder could show playback while producing silence. A successful PLAY event does not prove that the rest of the file will be audible.
+
+The relay already accepts recorded input at up to 64× pacing, encodes the response as it arrives and emits blocks into the Worker. The phone prefetches while Bluetooth is occupied. The watch writes incoming blocks before the call ends. Playback still waits for the final reply and size check. These transport blocks share one encoder state. Playing a block as a standalone file is unsafe.
+
+[Zepp Player](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/Player/) documents a file source with preparation, play and completion events. No documented push buffer, gapless queue or tail-following contract was found. [Recorder](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/Recorder/) documents an Opus file with start and stop events. [Positioned reads](https://docs.zepp.com/docs/reference/device-app-api/newAPI/fs/readSync/) can be attempted but availability during recording is firmware-dependent.
+
+## Response experiment
+
+1. Negotiate an explicit new mode on all three legs before submission. Fall back to the current request format on capability mismatch. Never resend an accepted question automatically. Keep the current cancellation and backlog limits.
+2. On the relay, keep a short PCM lookahead. Forward roughly 0.8 s of Opus per network block, independent of playback boundaries. A long phrase can be written to a temporary file on the watch while it is still being encoded. At roughly 2.4 to 4 seconds search for sustained quiet. The lab splitter uses 320 ms below RMS 60 in 20 ms frames, leaving 160 ms of quiet before speech resumes. This is a test threshold and needs calibration. Prefer fewer transitions to arbitrary mid-word cuts. If no safe cut appears, allow a longer segment, including a whole reply.
+3. Restart the encoder only at a chosen boundary. Flush the old encoder once, keep the exact source sample range, and begin the next file with a fresh encoder. Model encoder lookahead and padding separately from speech duration. A safe boundary may be suggested by a response transition. A response event alone never ends the job. Late audio after a provider completion still belongs to the same turn. Do not reduce settlement guards to manufacture an earlier finish.
+4. Use a turn nonce, sequence, clip index, byte offset, packet count and content duration. Require a final byte length and checksum at each file seal. Verify contiguous offsets, framing and checksum before closing and renaming a temporary file. Treat identical retries as duplicates. Reject conflicting, missing or cross-turn blocks. The existing destructive result poll needs idempotent delivery or an acknowledgement window before retrying any lost result. Do not expose internal IDs to timing history.
+5. Keep transfer, decoder and user intent in separate state machines. Start from a verified closed file once another 0.8 to 1.6 s has reached disk. For a one-file reply start at completion. Prefer a larger reserve if the effective download rate is near the audio payload rate or the first response is followed by a gap. If the incoming stream is too slow, finish downloading first. A small reserve cannot cover all later gaps.
+6. Use one player. Re-prepare it for the next immutable file only after confirmed completion. Keep callbacks specific to the current generation, fence stale STOP events, and never advance for an unsolicited STOP. Measure actual COMPLETE-to-next-PLAY delay and verify audibly. The local player start measurement is only a proxy. Handle silence by monitoring progress where available. A long delay should show Buffering, not Speaking. If progress stalls, stop the decoder and preserve verified files. Offer replay from the first unconfirmed phrase. Never seek by elapsed wall time to infer a word boundary.
+7. Preserve a manifest of closed files for replay. Success requires a final envelope, exact counts, and completion of the last file. Distinguish partial replies from complete ones. Cancel stops transfer and playback, discards pending and completed files and ignores late callbacks. Keep storage bounded, abort on low space and clean up on exit. Do not assemble a replay file by blindly concatenating independently restarted Opus encoders.
+
+## Recording experiment
+
+Run Test mic for 8 to 10 seconds and pause. The 0.4.21 diagnostic records a local first-read time and number of reads with newly visible bytes. A single late burst is weak evidence. Check repeatability, time to first packet, longest interval without progress and whether the final recording has the same bytes as the live prefix. The watch must see fresh complete frames to detect silence. It must never infer silence from a file that stopped growing. An unsupported codec mode may still allow staging even when speech detection is unavailable.
+
+If verified, send complete packets to a bounded, expiring phone buffer while recording. Keep a single request in flight initially and use the phone's authenticated preflight in parallel. Stage only in RAM. Do not submit to Cloudflare until Stop, the existing stable-file check and full length plus digest comparison pass. Re-read the finalized file to validate the prefix. Discard staged data on mismatch, cancellation, link loss or expiry. A normal upload is possible only before a commit. Use a stable idempotency token for the commit and check its status after an ambiguous failure. Test mic must remain local. If the file stays inaccessible, keep manual stop and upload after close. Stopping and restarting the recorder every second risks losing speech and should not be used.
+
+## Reproducible offline checks
+
+Run from the project root with the same Python setup used by the timing report.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B voice/stream_study.py
+.local/pair-venv/Scripts/python.exe -B voice/stream_study.py --history
+```
+
+The first command uses synthetic inputs only. The second reads the existing private timing history. No audio is needed. The model approximates the arrival pattern, assumes available cut opportunities and measures stalls separately from fixed reopen delays. It is optimistic about suitable pauses, release of final audio before the end handshake and transfer overhead. The default 2.5 bytes/ms is an illustrative compact 18 kbps payload including framing. Max wait is the worst sum of extra buffering within a turn. Joins counts all player switches across the sample. Gains are medians of paired differences. The model and codec test are separate experiments.
+
+Run the codec and stress tests with the existing relay image, built from the staged SDK. The tests are outside the production image.
+
+```powershell
+$voice = Join-Path (Get-Location) 'voice'
+docker run --rm --network none --mount "type=bind,source=$voice,target=/checks,readonly" --entrypoint python muse-watch-voice:diagnostics-19 -B -c "import sys,runpy;sys.path.append('/checks');runpy.run_path('/checks/test_stream_study.py',run_name='__main__')"
+```
+
+The test accepts an optional generated 24 kHz mono PCM16LE fixture with a .pcm suffix. With the short synthetic speech used in development, 11.8 seconds split into 4.58, 2.78 and 4.44 seconds. The test verified byte-for-byte PCM partitioning before encoding, independent decode lengths and final flushes. Opus is lossy. No claim about perceived join quality follows from these tests.
+
+## Hardware acceptance
+
+Compare repeated short and long replies, a follow-up response after a 5 s wait, a delayed last packet, low Bluetooth throughput, a dropped or duplicate block, caller cancellation, page close, an interrupted player and replay. Include an unmistakable final word. Keep a full-download control. Retain only numerical timings and counts. Track Stop to first confirmed play, longest extra pause, transitions, last word completeness, time to finish, retry count, peak bytes and battery. Total file save, first play and final playback must remain distinct metrics. A streaming watch cannot send the current timing receipt at first playback because the final poll may not have happened yet. Collect the startup timestamp locally and attach the final report only when both events have occurred.
