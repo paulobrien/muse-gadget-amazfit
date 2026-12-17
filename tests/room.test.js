@@ -292,3 +292,41 @@ test('never switch between independent and joined packets mid-reply',async()=>{
   await room.job.pending
   assert.equal((await post('result',{...job,part:0})).error,'Reply interrupted')
 })
+
+test('only a fully linked status check wakes the container, without waiting or invoking Muse',async()=>{
+  const {room,storage,post,key}=await setup(true)
+  const approved=await digest(key)
+  storage.put=async (name,value)=>{storage.set(name,value)}
+  let release, probes=0, pending
+  room.ctx.waitUntil=task=>{pending=task}
+  room.invoke=()=>assert.fail('status must never contact Muse')
+  room.engine=async payload=>{
+    assert.deepEqual(Object.keys(payload),['health'])
+    assert.equal(payload.health,true)
+    probes++
+    await new Promise(resolve=>{release=resolve})
+  }
+  storage.delete('phone')
+  assert.ok((await post('status',{})).code)
+  storage.set('phone',approved.slice(0,12))
+  assert.equal((await post('status',{})).ready,true)
+  assert.equal(probes,0)
+  assert.equal((await post('status',{})).ready,true)
+  assert.equal(probes,1)
+  assert.ok(pending)
+  await post('status',{})
+  assert.equal(probes,1)
+  release()
+  await pending
+  await post('status',{})
+  assert.equal(probes,1)
+  room.warmAfter=0
+  room.lock=true
+  await post('status',{})
+  assert.equal(probes,1)
+  room.lock=false
+  room.engine=async()=>{throw Error('offline')}
+  assert.equal((await post('status',{})).ready,true)
+  await pending
+  assert.equal(room.warming,null)
+})

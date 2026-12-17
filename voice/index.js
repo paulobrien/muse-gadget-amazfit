@@ -94,18 +94,21 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 17) {
+          if ((await this.engine({health:true})).version !== 18) {
             await engine.destroy()
             return send({status:'restarting'})
           }
         }
         if (options.streamTest===true) {
-          let first
+          let first, firstMs
           const last=await this.engine({stream:true,streamTest:true},clip=>{
-            if (clip.part===0 && clip.audio && clip.growing===true) first=Date.now()
+            if (clip.part===0 && clip.audio && clip.growing===true) {
+              first=Date.now()
+              firstMs=clip.ms
+            }
           })
           return send({stream:!!first && last.part===1 && !!last.audio, growing:last.growing===true,
-            leadMs:first ? Date.now()-first : 0})
+            firstMs,finalMs:last.ms,leadMs:first ? Date.now()-first : 0})
         }
         if (options.avatar === true) {
           // Exercise the same lookup and conversion without exposing the revision or image.
@@ -169,7 +172,19 @@ export class Room extends DurableObject {
     if (allowed !== fingerprint && allowed !== code) return send({code})
     if (allowed === code) await store.put('phone',fingerprint)
     if (!current) return send({error:'Pair Muse'})
-    if (path === '/status') return send({ready:true})
+    if (path === '/status') {
+      // Start a sleeping container while the linked watch records or uploads.
+      // This is only a health check. It carries no credentials or audio and
+      // must never block the real turn or create a Muse session.
+      const now=Date.now()
+      if (allowed===fingerprint && !this.lock && !this.job && !this.warming &&
+          (!this.warmAfter || now>=this.warmAfter)) {
+        this.warmAfter=now+45000
+        this.warming=this.engine({health:true}).catch(()=>{}).finally(()=>{this.warming=null})
+        this.ctx.waitUntil(this.warming)
+      }
+      return send({ready:true})
+    }
     if (path === '/result') {
       const job = this.job
       if (!job || job.id !== body.id || job.user !== fingerprint || job.expires <= Date.now())

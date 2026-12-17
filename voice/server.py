@@ -21,6 +21,7 @@ logging.disable(logging.CRITICAL)
 LIMIT = 16 * 48000
 NORMAL_IDLE = 7.0
 SETTLED_IDLE = 0.95
+TAIL_DELAY = 0.12
 INPUT_SPEEDS = (1, 2, 4, 8, 16, 32, 64)
 
 
@@ -89,6 +90,14 @@ class GrowingFile(ContinuousSegments):
         self.index += 1
         return part
 
+    def send_pending(self, audio):
+        # The next packet (and any partial frame) stays pending until the
+        # SDK confirms the end. A late delta continues in the same encoder.
+        end = (len(audio) // 960 - 1) * 960
+        if end >= 320 * 48:
+            self.emit(self.take(audio, end, final=False))
+            del audio[:end]
+
     def push(self, audio):
         # Keep an uncommitted packet for a non-empty final response.
         while len(audio) >= self.batch + 960:
@@ -113,6 +122,8 @@ class Reply:
         self.open = self.cancelled = False
         self.response_id = None
         self.first = self.last = None
+        self.tail_timer = None
+        self.tail_failed = False
 
     def update_timeout(self):
         if self.call is None:
@@ -122,6 +133,26 @@ class Reply:
         done = (self.eof and self.last is not None and not self.working and
                 not self.open and not self.cancelled and (self.completed or self.settled))
         self.call.idle_timeout = SETTLED_IDLE if done else NORMAL_IDLE
+        if isinstance(self.segments, GrowingFile):
+            self.cancel_tail()
+            if done and not self.tail_failed:
+                self.tail_timer = asyncio.get_running_loop().call_later(TAIL_DELAY, self.publish_tail)
+
+    def cancel_tail(self):
+        if self.tail_timer is not None:
+            self.tail_timer.cancel()
+            self.tail_timer = None
+
+    def publish_tail(self):
+        # Runs on the same event loop as write(). Do not shorten the SDK
+        # idle guard, close the call, or issue a final result from this timer.
+        self.tail_timer = None
+        if self.call is not None:
+            try:
+                self.segments.send_pending(self.audio)
+            except Exception:
+                # The encoder may have advanced. Fail closed without a retry.
+                self.tail_failed = True
 
     def event(self, ev):
         if isinstance(ev, Working):
@@ -300,6 +331,7 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     except Full:
         metrics["limited"] = True
     finally:
+        reply.cancel_tail()
         reply.call = None
         finished = time.monotonic()
         metrics.update(replyMs=reply.received//48, speed=speed, clipMs=round(len(pcm)/48), voiceMs=elapsed(started, finished),
@@ -318,6 +350,8 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
             metrics['cleanupMs'] = elapsed(call.cleanup, finished)
     if speed != 1 and (call.sent != call.expected or not reply.eof or not call.end_call_acknowledged):
         raise ConnectionError('Incomplete voice turn')
+    if reply.tail_failed:
+        return {'error': 'Reply interrupted'}
     if continuous and (call.reason == 'overall_timeout' or call.media_drain_incomplete):
         return {'error': 'Reply interrupted'}
     if not reply.audio:
@@ -422,12 +456,12 @@ def turn(payload, emit=None):
         # Admin transport test. No device identity, network call or user audio.
         with encoder() as packets:
             clips = GrowingFile(emit, packets)
-            pcm = bytearray(48000 * 3)
-            clips.push(pcm)
+            pcm = bytearray(48000)
+            clips.send_pending(pcm)
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':17}
+        return {'version':18}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))

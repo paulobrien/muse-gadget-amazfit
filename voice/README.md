@@ -130,7 +130,7 @@ From 0.4.8 the phone requests `edge: 224` on POST /avatar. The converter fits th
 
 Engine 15 fades the outer 14 pixels of each 212-pixel pose to black before tiling. The mask stays fixed across frames to avoid flicker and leaves the central 184 × 184 pixels unchanged. This softens cutoffs already present in Muse's video. The six-pixel margin and original palette sampling stay intact. Only the 224-pixel format uses the new revision prefix `watch-sheet-v3-224-f14/`. A linked 0.4.8 watch downloads it on the next idle check without a new app install. Source clips in R2 and the ESP32 renderer remain unchanged.
 
-Deploy the matching Worker and container together. The Worker expects engine version 17. Its converter blends only the border strips, avoiding per-pixel expressions in the centre. The watch revision stays the same so existing installations keep their working artwork. To exercise conversion even when the five-minute cache is warm, pass `fresh: True` with `avatar: True` and `edge: 224` to the private admin probe. A failed check keeps the last good sheet. The probe distinguishes timeouts, invalid clips, missing clips and unavailable identities. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
+Deploy the matching Worker and container together. The Worker expects engine version 18. Its converter blends only the border strips, avoiding per-pixel expressions in the centre. The watch revision stays the same so existing installations keep their working artwork. To exercise conversion even when the five-minute cache is warm, pass `fresh: True` with `avatar: True` and `edge: 224` to the private admin probe. A failed check keeps the last good sheet. The probe distinguishes timeouts, invalid clips, missing clips and unavailable identities. This requires the existing private R2 bucket to be on the same account. Cloudflare bucket bindings have write capability even though this code only uses get. No ESP32 service key belongs on the watch. Do not share a paired watch installation or use this single-owner prototype as a multi-user service.
 
 Only the fully linked phone may use POST /avatar. The container asks the paired VM for its identity over a temporary unregistered Gadget API connection. It does not start a voice call or refresh tokens. On expired credentials a normal voice request can perform rotation. The source key is SHA-256 of the canonical still path, a zero byte and the decimal revision. It matches the ESP32's avatar_clip_source_key. Never choose a bucket object by modification time or by a phone-supplied key.
 
@@ -149,6 +149,14 @@ The authenticated check returns only an avatar status and, when ready, the conve
 The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of compressed question data before base64 encoding. The decoder accepts up to 31 seconds of PCM to allow the last packet to finish. The voice call deadline stays at 35 seconds for a short question and grows by the extra recording time beyond 10 seconds. The original protocol limits replies to 16 seconds and 96 KiB. Long pauses can still be interpreted as the end of a spoken turn.
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
+
+## Relay engine 18
+
+An already linked phone's status check can wake the voice container in the background. This health request carries no user audio or device credentials and does not contact Muse. The Worker skips it while a job is active and limits it to once per 45 seconds per running room. The container still sleeps after 90 seconds of inactivity. A link check or cancelled recording can therefore incur extra container time.
+
+After the SDK signals completion or settlement, a 120 ms timer can send any remaining complete packets covering at least 320 ms. One packet plus any partial frame stays pending until the end. Later audio goes through the same encoder. New activity resets the timer and the SDK keeps its 950 ms idle guard. Only the final response releases the watch for playback. A failed early delivery invalidates the turn.
+
+Run the offline stream tests before deployment. The private `streamTest` probe uses one second of generated silence without a Muse session. It should report `firstMs` of 980, `finalMs` of 20 and a positive `leadMs`. These durations verify batch delivery and do not predict live performance.
 
 ## Transfer latency in 0.4.17
 

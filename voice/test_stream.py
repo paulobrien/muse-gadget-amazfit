@@ -1,5 +1,7 @@
 """Loopback-only checks for progressive delivery of generated Opus files."""
+import asyncio
 import base64
+from types import SimpleNamespace
 import http.client
 import json
 import threading
@@ -79,6 +81,51 @@ class Streaming(unittest.TestCase):
             self.assertEqual(file, server.encode(pcm + bytes(960)))
             if ms < 30000:
                 self.assertGreaterEqual(len(server.decode(file)), len(pcm))
+
+    def test_send_pending_keeps_one_packet_and_preserves_late_audio(self):
+        async def trial():
+            parts = []
+            with server.encoder() as packets:
+                segments = server.GrowingFile(parts.append, packets)
+                reply = server.Reply(segments)
+                reply.call = SimpleNamespace(overall_timeout=35)
+                reply.eof = True
+                first = b'\x40\x20' * (24000 + 23)
+                late = b'\x18\x32' * 9600
+                reply.write(first)
+                self.assertIsNone(reply.tail_timer)
+                reply.completed = True
+                reply.update_timeout()
+                self.assertEqual(reply.call.idle_timeout, server.SETTLED_IDLE)
+                await asyncio.sleep(server.TAIL_DELAY + 0.06)
+                self.assertEqual([p['ms'] for p in parts], [980])
+                self.assertEqual(len(reply.audio), 960 + 46)
+                reply.write(late)
+                self.assertIsNotNone(reply.tail_timer)
+                reply.open = True
+                reply.update_timeout()
+                self.assertIsNone(reply.tail_timer)
+                self.assertEqual(reply.call.idle_timeout, server.NORMAL_IDLE)
+                parts.append(segments.take(reply.audio, len(reply.audio)))
+                joined = b''.join(base64.b64decode(p['audio']) for p in parts)
+                self.assertEqual(joined, server.encode(first + late + bytes(960)))
+        asyncio.run(trial())
+
+    def test_tiny_tail_stays_intact_and_failed_writes_are_not_retried(self):
+        def broken(part):
+            raise ConnectionError()
+        with server.encoder() as packets:
+            segments = server.GrowingFile(broken, packets)
+            reply = server.Reply(segments)
+            reply.call = object()
+            reply.audio = bytearray(300 * 48)
+            reply.publish_tail()
+            self.assertFalse(reply.tail_failed)
+            self.assertEqual(segments.index, 0)
+            reply.audio.extend(bytes(100 * 48))
+            reply.publish_tail()
+            self.assertTrue(reply.tail_failed)
+            self.assertEqual(segments.index, 1)
 
     def test_quiet_join_removes_only_silence(self):
         clips = server.ContinuousSegments(lambda part: parts.append(part))

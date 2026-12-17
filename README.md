@@ -12,7 +12,7 @@ Cancelling the download discards partial audio. **Done** removes the local recor
 
 Internet requests use the Zepp phone Side Service. Zepp documents [Bluetooth communication between the watch and phone](https://docs.zepp.com/docs/guides/architecture/arc/). Keep the phone nearby and online even if the watch has Wi-Fi.
 
-Version 0.4.17 checks the link to Cloudflare while you record a Muse question. This check sends no audio. The local microphone test skips it. The phone can combine up to three batches that are already available and shorten redundant length fields for Bluetooth. The receiver restores the original bytes before submitting a question or saving the reply. Long uploads and unfamiliar formats use the existing transfer format.
+Version 0.4.17 checks the link to Cloudflare while you record a Muse question. This check sends no audio. It can wake the voice container even if you cancel the recording, which can use a little extra paid container time. The local microphone test skips it. The phone can combine up to three batches that are already available and shorten redundant length fields for Bluetooth. The receiver restores the original bytes before submitting a question or saving the reply. Long uploads and unfamiliar formats use the existing transfer format.
 
 **Total** measures the time from the start of sending until the complete file is ready to play. **Relay** measures the service turn. Some of the download overlaps with the relay processing the reply.
 
