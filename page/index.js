@@ -28,7 +28,7 @@ function erase() {
 }
 
 function awake(active) {
-  // These are page-scoped, bounded overrides. Do not change audio volume.
+  // These are page-scoped, bounded overrides. Only an avatar drag changes volume.
   try {
     if (active) setPageBrightTime({ brightTime: 16000 })
     else resetPageBrightTime()
@@ -45,7 +45,7 @@ import { watchPortrait } from '../lib/outfit'
 let session, render, stopSync
 Page(BasePage({
   build() {
-    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic(), level => session.volume(level))
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),

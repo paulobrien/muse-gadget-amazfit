@@ -57,6 +57,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   settingsStorage.getItem = () => savedKey
   settingsStorage.setItem = (_,key) => { savedKey = key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
+  let level=50, writes=0, denyVolume=false
   let recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
   const sample = Buffer.from(audio).reverse()
   // Model a 100 ms link per exchange, slower cloud requests and separate clocks.
@@ -164,11 +165,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     '@zos/ui': {
       getImageInfo:()=>{ throw Error('Firmware only supports bundled assets') },
       widget: { BUTTON: 1, TEXT: 2, ARC: 3, IMG: 4, IMG_ANIM: 5 },
-      anim_status: { START: 1, STOP: 3 }, event: { CLICK_DOWN: 7 },
+      anim_status: { START: 1, STOP: 3 }, event: { CLICK_DOWN: 7, MOVE: 8, CLICK_UP: 9, MOVE_OUT: 10 },
       prop: { ANIM_STATUS:'anim_status', VISIBLE: 'visible', MORE: 'more', TEXT: 'text' }, align: {},
       createWidget(type, properties) {
         const widget = { type, visible: true, ...properties,
-          addEventListener(event,fn) { if (event===7) this.tap=fn },
+          touch:{},
+          addEventListener(event,fn) { this.touch[event]=fn },
           setProperty(prop, value) {
           if (prop === 'more') Object.assign(this, value)
           else this[prop] = value
@@ -185,6 +187,14 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         if (id===2 && ++players>1) return null
         const callbacks = new EventEmitter()
         return {
+          getVolume() { assert.equal(id,2); return level },
+          setVolume(n) {
+            assert.equal(id,2)
+            if (denyVolume) return false
+            writes++
+            level=n
+            return true
+          },
           addEventListener: callbacks.on.bind(callbacks),
           event: { START: 'start', STOP: 'stop', PREPARE: 'prepare', PLAY: 'play',
             PAUSE: 'pause', COMPLETE: 'complete' },
@@ -231,11 +241,41 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(face.anim_status,1)
     assert.equal(face.anim_prefix,'frame')
     const lights = () => widgets.filter(w=>w.type===4).map(w=>w.src)
-    face.tap()
+    const drag=(image,start,end,x=220)=>{
+      image.touch[7]({x:220,y:start})
+      image.touch[8]({x,y:end})
+      image.touch[9]({x,y:end})
+    }
+    drag(face,100,106)
+    assert.equal(players,0)
+    assert.equal(writes,0)
     assert.ok(lights().every(name=>name.includes('tap0')))
     assert.equal(sends,0)
     for (let i=0;i<60 && lights()[0].includes('tap');i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.ok(lights()[0].includes('calm'))
+    drag(face,100,97,266)
+    assert.equal(players,0)
+    face.touch[7]({x:222,y:122})
+    face.touch[10]()
+    face.touch[9]({x:222,y:32})
+    assert.equal(players,0)
+    drag(face,148,100)
+    assert.equal(level,70)
+    assert.equal(writes,1)
+    assert.ok(shown().includes('Volume 70%'))
+    assert.equal(plays,0)
+    assert.equal(captures,0)
+    assert.ok(lights()[0].includes('calm'))
+    drag(face,193,35)
+    assert.equal(level,100)
+    drag(face,40,196)
+    assert.equal(level,35)
+    drag(face,40,196)
+    assert.equal(level,0)
+    drag(face,190,70)
+    assert.equal(level,50)
+    assert.equal(players,1)
+    assert.equal(sends,0)
     tap('Test mic')
     assert.ok(lights()[0].includes('listen'))
     assert.ok(shown().includes('Mic test'))
@@ -326,8 +366,18 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(shown().includes('Avatar updated'))
     const sheet=widgets.find(w=>w.src==='data://download/muse-0.png')
     assert.ok(sheet)
+    drag(sheet,65,89)
+    assert.equal(level,40)
+    assert.ok(shown().includes('Volume 40%'))
+    denyVolume=true
+    drag(sheet,135,75)
+    assert.equal(level,40)
+    assert.ok(shown().includes('Volume unavailable'))
+    assert.equal(players,1)
     await new Promise(resolve=>setTimeout(resolve,26))
     assert.ok(sheet.pos_x<0 || sheet.pos_y<0)
+    assert.ok(shown().includes('Muse'))
+    assert.ok(shown().includes('Avatar updated'))
   } finally {
     page?.onDestroy?.()
     const face = widgets.find(w=>w.type===5)
