@@ -14,6 +14,8 @@ const keyPattern = /^[0-9a-f]{64}$/
 const codePattern = /^[0-9a-f]{12}$/
 const pathOf = req => new URL(req.url).pathname
 const token = req => (req.headers.get('Authorization') || '').replace(/^Bearer /,'')
+// Relay deployment setting only. A phone cannot override the input speed.
+const inputSpeed = 64
 const maxQuestion = 288 * 1024 / 3 * 4 // base64 bytes
 const appPaths = ['/status','/turn','/result','/avatar','/portrait']
 const adminPaths = ['/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
@@ -63,7 +65,7 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 7) {
+          if ((await this.engine({health:true})).version !== 11) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -81,7 +83,7 @@ export class Room extends DurableObject {
     }
     if (path === '/admin/test') {
       const answer = await this.engine({audio:'AA=='})
-      return send({codec:answer.error === 'Clip format',engineVersion:(await this.engine({health:true})).version})
+      return send({inputSpeed,codec:answer.error === 'Clip format',engineVersion:(await this.engine({health:true})).version})
     }
     const body = path === '/portrait' ? {} : await req.json()
     if (path === '/admin/phone') {
@@ -191,7 +193,7 @@ export class Room extends DurableObject {
 
   async run(job,current,audio) {
     try {
-      const result = await this.invoke(current,{audio})
+      const result = await this.invoke(current,{audio,inputSpeed})
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?

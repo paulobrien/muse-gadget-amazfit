@@ -47,7 +47,7 @@ Use a trusted environment for community-device pairing. In Muse open **Settings 
 
 ## Reply latency
 
-The timing measurements below used the 0.3.0 watch and phone. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The SDK sends input at speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.
+The timing measurements below used the 0.3.0 watch and phone. The service opens the registration and media transports concurrently and requires registration before starting a voice call. The original measurements used normal speaking speed. The in-memory output accepts audio immediately, so the server no longer simulates speaker playback. A response remains capped at 16 seconds.
 
 The SDK normally waits seven seconds for inactivity. After input ends, the relay requires audible output and a completion or settlement signal before using a 950 ms idle window. Open, cancelled and working responses keep the longer wait. The SDK still handles late audio, active turns and end-call acknowledgement. An unusually long gap after a completion signal could still clip the end of a reply.
 
@@ -73,6 +73,56 @@ The local admin check below includes timings for the last watch request while th
 - `engineMs` measures the successful container request, including the VM lookup, connection, voice turn and encoding.
 - `firstAudioMs` starts at voice call setup and ends with the first audible output. `tailMs` runs from the last audible output to SDK call closure. `settled` indicates whether the short idle window was selected.
 - Watch recording, Bluetooth transfer, phone polling and local playback are outside these timings.
+
+### Measuring recorded input
+
+Set `inputSpeed` in `voice/index.js` to 1, 2, 4, 8, 16, 32 or 64 and redeploy the relay. Use 1 to restore normal pacing. Only the Worker chooses the speed. The authenticated admin test reports this setting. The watch app needs no changes.
+
+The watch supplies a complete recording. Input speed controls how frequently the relay sends the original 40 ms PCM frames. The sample rate and contents stay the same. With normal pacing the SDK sends one frame every 40 ms. The accelerated path uses the SDK live-input interface and a monotonic clock to target an interval of 40 ms divided by the selected speed. The SDK still sends quiet frames at normal speed after the clip so Muse can detect the end of speech. The relay waits during a half-duplex hold. A skipped accelerated frame aborts the attempt without automatically resending the question.
+
+The timing hooks use the pinned SDK's `_event`, `_gated` and `_cleanup` methods. Check these on SDK upgrades. The local benchmark uses the real SDK with a scripted in-memory transport. It checks every input frame, paced silence, late reply audio and separate end-call acknowledgements across fresh calls on one link. Run the full 30-second case with
+
+```powershell
+Get-Content -Raw voice/benchmark.py | docker run --rm -i --network none muse-watch-voice:local python -B - 30
+```
+
+Read the following fields in the authenticated admin check. All durations use milliseconds.
+
+- `decodeMs` and `lookupMs` measure clip decoding and the authenticated VM lookup.
+- `connectMs` covers both control registration and media connection. `controlMs` and `transportMs` overlap. A registered control session can be reused for 75 seconds, indicated by `controlReused`.
+- `setupMs` measures voice call admission through the first successful frame send. `sendMs` measures the first through last clip frame sent. Compare it to `clipMs`, `speed`, `sentFrames` and `inputFrames`. These measure client sends. Muse does not acknowledge each frame individually.
+- `afterSendMs` runs from the last sent frame to the first audible reply and includes endpoint detection, network and service time. A negative value indicates overlapping input and output.
+- `receivingMs` spans first to last audible output. `cleanupMs` includes end-call and stream teardown and falls within `tailMs` on normal calls. `endAck` and `drained` describe call cleanup.
+- `voiceMs` covers the whole call through cleanup. `encodeMs` and `disconnectMs` cover reply compression and transport shutdown. The Worker keeps the last timing summary in memory. Audio and transcripts are excluded from the measurements.
+
+### Timing trials
+
+The isolated 30-second replay sent 750 frames in order in 29.96, 14.98, 7.49, 3.75 and 1.87 seconds at 1×, 2×, 4×, 8× and 16× respectively. These are SDK send times without network or service delays.
+
+Each live run used the same 2.02-second synthesised question. Time to first audible reply starts at voice setup after registration and media connection. Every run sent all 51 frames, received audible audio, drained the response and acknowledged end-call. The test measured audio length and timing only. It did not check what Muse understood.
+
+| Speed | Send | Last send to first audible reply | Setup to first audible reply | Reply length | Voice call with cleanup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1× | 2.000 s | 1.126 s | 4.227 s | 5.00 s | 10.349 s |
+| 2× | 1.001 s | 1.213 s | 2.947 s | 4.08 s | 8.232 s |
+| 4× | 0.502 s | 1.020 s | 2.491 s | 5.76 s | 9.439 s |
+| 8× | 0.250 s | 1.273 s | 2.358 s | 3.36 s | 6.881 s |
+| 16× | 0.124 s | 1.322 s | 2.338 s | 5.44 s | 8.813 s |
+
+There was one observation per speed. Reply lengths varied, so total time is a poor way to rank the input speeds. Fresh media connections took 401–522 ms with warm control registration. For the 4× call the relay reused the 2× media connection after an acknowledged end-call, with a fresh SDK VoiceCall. Production retains separate media connections per question to avoid carrying an authenticated transport across requests and event loops. The watch still waits for the full reply. Test longer questions with natural pauses on the watch before assuming recognition quality or extrapolating these times.
+
+### Longer listening trials
+
+For four live listening tests, the relay sent a different 29-second synthetic sentence at each target rate. Each one included three distinct words near the beginning, middle and end. Muse returned exactly the three requested words in order on all four attempts. The check ran in memory and kept only match flags and performance data. The temporary diagnostic and transcript handling are excluded from production.
+
+| Target | Clip | Frames sent | Send | Last send to first audible reply | Setup to first audible reply | Whole relay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8× | 28.90 s | 723/723 | 3.612 s | 4.198 s | 8.827 s | 13.190 s |
+| 16× | 29.08 s | 727/727 | 1.837 s | 6.968 s | 9.669 s | 14.803 s |
+| 32× | 29.36 s | 734/734 | 1.492 s | 7.080 s | 9.507 s | 14.110 s |
+| 64× | 29.40 s | 735/735 | 1.320 s | 6.484 s | 8.726 s | 13.863 s |
+
+64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. The phone transfer and full-reply playback path remain unchanged.
 
 ## Avatar relay in 0.4.0
 

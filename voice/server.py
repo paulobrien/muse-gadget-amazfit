@@ -20,6 +20,7 @@ logging.disable(logging.CRITICAL)
 LIMIT = 16 * 48000
 NORMAL_IDLE = 7.0
 SETTLED_IDLE = 0.95
+INPUT_SPEEDS = (1, 2, 4, 8, 16, 32, 64)
 
 
 class Reply:
@@ -88,11 +89,50 @@ class Full(Exception):
     pass
 
 
-async def frames(pcm, reply=None):
+def elapsed(start, end=None):
+    return round(1000 * ((time.monotonic() if end is None else end) - start))
+
+
+class MeasuredCall(VoiceCall):
+    """Observe successful SDK sends and teardown. Never retain event payloads."""
+    sent = 0
+    source_done = False
+    first_send = last_send = cleanup = None
+
+    async def _event(self, event):
+        admitted = await super()._event(event)
+        if event['type'] == 'input_audio_buffer.append' and not self.source_done:
+            self.sent += 1
+            self.last_send = time.monotonic()
+            if self.first_send is None:
+                self.first_send = self.last_send
+        return admitted
+
+    async def _cleanup(self):
+        self.cleanup = time.monotonic()
+        await super()._cleanup()
+
+
+async def frames(pcm, reply=None, speed=1):
+    if speed not in INPUT_SPEEDS:
+        raise ValueError('Invalid input speed')
+    due = time.monotonic()
     for i in range(0, len(pcm), FRAME_BYTES):
+        if speed != 1:
+            # Live mode would discard gated frames. Pause the recorded source
+            # and fail closed if the gate races a send. Never replay a turn.
+            call = reply.call
+            await asyncio.sleep(max(0, due - time.monotonic()))
+            while call._gated():
+                await asyncio.sleep(0.04)
+            due = max(due + FRAME_BYTES / (48000 * speed), time.monotonic())
         yield pcm[i:i + FRAME_BYTES]
+        if speed != 1 and call.sent != i // FRAME_BYTES + 1:
+            raise ConnectionError('Skipped voice frame')
     if reply is not None:
         reply.eof = True
+        if reply.call is not None:
+            reply.call.source_done = True
         reply.update_timeout()
 
 
@@ -125,14 +165,18 @@ _current = None
 _guard = threading.Lock()
 
 
-def register(device, vm):
+def register(device, vm, metrics=None):
     global _current
     with _guard:
         if _current is not None and _current.worker.is_alive():
             if _current.owner != (device['node_id'],muse_api.vm_session_id(vm)):
                 return {'error':'Busy'}
+            if metrics is not None:
+                metrics['controlReused'] = True
             _current.until = time.monotonic() + 75
         else:
+            if metrics is not None:
+                metrics['controlReused'] = False
             _current = Presence(device,vm)
         current = _current
     if not current.ready.wait(30):
@@ -140,17 +184,68 @@ def register(device, vm):
     return current.result
 
 
-async def exchange(device, vm, pcm, metrics):
+async def voice_turn(link, node, pcm, metrics, speed=1):
+    """One admission and explicit end-call per recording, even on a warm link."""
+    started = time.monotonic()
+    reply = Reply()
+    deadline = 35 + max(0, len(pcm) / 48000 - 10)
+    call = MeasuredCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
+                        overall_timeout=deadline, cleanup_timeout=3, on_event=reply.event)
+    call.expected = (len(pcm) + FRAME_BYTES - 1) // FRAME_BYTES
+    reply.call = call
+    try:
+        source = frames(pcm, reply, speed)
+        if speed == 1:
+            await call.run(source, reply)
+        else:
+            await call.run(source, reply, realtime_input=True)
+    except Full:
+        pass
+    finally:
+        reply.call = None
+        finished = time.monotonic()
+        metrics.update(speed=speed, clipMs=round(len(pcm)/48), voiceMs=elapsed(started, finished),
+                       sentFrames=call.sent, inputFrames=call.expected, endAck=call.end_call_acknowledged,
+                       drained=not call.media_drain_incomplete)
+        if call.first_send is not None:
+            metrics.update(setupMs=elapsed(started, call.first_send),
+                           sendMs=elapsed(call.first_send, call.last_send))
+            if reply.first is not None:
+                metrics['afterSendMs'] = elapsed(call.last_send, reply.first)
+        if reply.last is not None:
+            metrics.update(firstAudioMs=elapsed(started, reply.first),
+                           receivingMs=elapsed(reply.first, reply.last),
+                           tailMs=elapsed(reply.last, finished), settled=call.idle_timeout == SETTLED_IDLE)
+        if call.cleanup is not None:
+            metrics['cleanupMs'] = elapsed(call.cleanup, finished)
+    if speed != 1 and (call.sent != call.expected or not reply.eof or not call.end_call_acknowledged):
+        raise ConnectionError('Incomplete voice turn')
+    if not reply.audio:
+        return {'error': 'No voice reply'}
+    encoding = time.monotonic()
+    audio = base64.b64encode(encode(bytes(reply.audio))).decode()
+    metrics['encodeMs'] = elapsed(encoding)
+    return {'audio': audio, 'ms': len(reply.audio) // 48}
+
+
+async def exchange(device, vm, pcm, metrics, speed=1):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
-    control = asyncio.create_task(asyncio.to_thread(register, device, vm))
+    async def registration():
+        started = time.monotonic()
+        try:
+            return await asyncio.to_thread(register, device, vm, metrics)
+        finally:
+            metrics['controlMs'] = elapsed(started)
+
+    control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -163,10 +258,12 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
     )
     stop = asyncio.Event()
     task = asyncio.create_task(link.run(stop))
-    reply = Reply()
+    metrics = metrics if metrics is not None else {}
+    connecting = time.monotonic()
     stage = 'transport'
     try:
         await link.wait_transport_ready(15)
+        metrics['transportMs'] = elapsed(connecting)
         if portrait:
             return {'key': await read_key(link)}
         if register:
@@ -182,26 +279,13 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
                 return registration
         if pcm is None:
             return {'status': 'ready'}
+        metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        started = time.monotonic()
-        # Keep the original deadline for short clips. Muse consumes PCM at 1x.
-        deadline = 35 + max(0, len(pcm) / 48000 - 10)
-        call = VoiceCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
-                         overall_timeout=deadline, cleanup_timeout=3, on_event=reply.event)
-        reply.call = call
-        try:
-            await call.run(frames(pcm,reply), reply)
-        except Full:
-            pass
-        finally:
-            reply.call = None
-        if metrics is not None and reply.last is not None:
-            metrics.update(firstAudioMs=round(1000*(reply.first-started)),
-                           tailMs=round(1000*(time.monotonic()-reply.last)),
-                           settled=call.idle_timeout == SETTLED_IDLE)
+        return await voice_turn(link, node, pcm, metrics, speed)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
+        closing = time.monotonic()
         stop.set()
         try:
             outcome = await asyncio.wait_for(task, 4)
@@ -210,15 +294,14 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
                 raise ConnectionError(outcome.value)
         except TimeoutError:
             pass
-    if not reply.audio:
-        return {'error': 'No voice reply'}
-    return {'audio': base64.b64encode(encode(bytes(reply.audio))).decode(),
-            'ms': len(reply.audio) // 48}
+        metrics['disconnectMs'] = elapsed(closing)
 
 
 # No exception messages, HTTP bodies, credentials or speech cross the admin API.
 def failure_code(exc):
     known = {
+        'Skipped voice frame':'input_gated',
+        'Incomplete voice turn':'input_incomplete',
         'voice readiness timed out':'voice_timeout',
         'voice response ended before readiness':'voice_eof',
         'voice session failed':'voice_rejected',
@@ -232,7 +315,7 @@ def failure_code(exc):
 
 def turn(payload):
     if payload.get('health') is True:
-        return {'version':7}
+        return {'version':11}
     if 'idle' in payload:
         return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'])
     portrait = payload.get('portrait') is True
@@ -244,11 +327,14 @@ def turn(payload):
             pcm = decode(base64.b64decode(payload['audio'], validate=True))
         except (ValueError, KeyError, TypeError):
             return {'error': 'Clip format'}
+    metrics = {'decodeMs': elapsed(start)}
     d = payload['device']
     if not server_hosts.api_allowed(d['api_url_v2']) or not server_hosts.noise_allowed(d['noise_host']):
         return {'error': 'Muse host'}
     api = muse_api.api_root(d['api_url_v2'])
+    lookup = time.monotonic()
     vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
+    metrics['lookupMs'] = elapsed(lookup)
     if portrait and status != 200:
         return {'key': None}  # Token rotation belongs to the serialised voice path.
     if status == 401:
@@ -265,12 +351,14 @@ def turn(payload):
     try:
         if portrait:
             return asyncio.run(ask(d, matches[0], None, portrait=True))
-        metrics = {}
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics))
+        speed = payload.get('inputSpeed', 1) if pcm is not None else 1
+        if type(speed) is not int or speed not in INPUT_SPEEDS:
+            return {'error': 'Invalid input speed'}
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
-        if 'audio' in result:
-            metrics['engineMs'] = round(1000*(time.monotonic()-start))
+        if pcm is not None:
+            metrics['engineMs'] = elapsed(start)
             result['timings'] = metrics
         return result
     except Exception as exc:

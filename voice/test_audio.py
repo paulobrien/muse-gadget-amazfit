@@ -30,6 +30,22 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Full):
             Reply().write(bytes(LIMIT + 10))
 
+    async def test_pacing_refuses_dropped_frames_and_invalid_rates(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        reply = Reply()
+        gate = Mock(side_effect=[True, False, False])
+        reply.call = SimpleNamespace(sent=0, _gated=gate)
+        source = frames(self.pcm, reply, 4)
+        self.assertEqual(await anext(source), self.pcm[:1920])
+        self.assertEqual(gate.call_count, 2)
+        # Simulate an input gate racing the SDK send. Don't advance or retry.
+        with self.assertRaises(ConnectionError):
+            await anext(source)
+        self.assertFalse(reply.eof)
+        with self.assertRaises(ValueError):
+            await anext(frames(self.pcm, reply, 128))
+
     def test_thirty_seconds_and_recorder_tail(self):
         from audio import MAX_UPLOAD
         self.assertEqual(len(decode(self.data*30)), 30*48000)
@@ -139,6 +155,19 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn(self.payload)['reason'], 'end_call')
 
     @patch('server.muse_api.fetch_vms_with_status')
+    @patch('server.exchange')
+    def test_input_speed(self, exchange, fetch):
+        fetch.return_value = ([dict(vm_id='chosen', vm_auth_token='test')], 200)
+        exchange.return_value = {'error': 'No voice reply'}
+        for invalid in (0, True, 1.5, '2', 128):
+            result = turn(dict(self.payload, inputSpeed=invalid))
+            self.assertEqual(result['error'], 'Invalid input speed')
+        exchange.assert_not_awaited()
+        for speed in (1, 2, 4, 8, 16, 32, 64):
+            turn(dict(self.payload, inputSpeed=speed))
+            self.assertEqual(exchange.await_args.args[-1], speed)
+
+    @patch('server.muse_api.fetch_vms_with_status')
     @patch('server.muse_api.refresh_device_token')
     def test_rotation(self, refresh, fetch):
         fetch.return_value = ([], 401)
@@ -160,6 +189,13 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         call.side_effect = fake
         result = turn(self.payload)
         self.assertEqual(result['ms'], 1000, result.get('error'))
+        timings = result['timings']
+        self.assertEqual(timings['speed'], 1)
+        self.assertEqual(timings['clipMs'], 1000)
+        for key in ('lookupMs','connectMs','controlMs','transportMs','voiceMs',
+                    'receivingMs','tailMs','disconnectMs','encodeMs','engineMs'):
+            self.assertGreaterEqual(timings[key], 0)
+        self.assertTrue(all(type(value) in (int, bool) for value in timings.values()))
         self.assertEqual(len(decode(base64.b64decode(result['audio']))), 48000)
 
 
