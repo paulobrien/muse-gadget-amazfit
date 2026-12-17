@@ -1,6 +1,7 @@
 """Read a pinned gadget identity and convert a single cached idle clip in memory."""
 from imageio_ffmpeg import get_ffmpeg_exe
 import base64
+import colorsys
 import hashlib
 import re
 import struct
@@ -61,6 +62,33 @@ def idle(data, key):
     return stream, count
 
 
+def accent_pair(rgb):
+    """Find two distinct garment hues, favouring colour over black, skin and glare."""
+    votes = [0.0] * 24
+    for i in range(0, len(rgb)-2, 3):
+        r, g, b = rgb[i:i+3]
+        hi, lo = max(r,g,b), min(r,g,b)
+        if hi < 42 or hi-lo < 24:
+            continue
+        hue, sat, _ = colorsys.rgb_to_hsv(r/255, g/255, b/255)
+        x, y = i//3 % 24, i//72 % 24
+        weight = 3 if 4 <= x <= 19 and 12 <= y <= 21 else 1
+        if 0.015 < hue < 0.12 and sat < 0.6 and r > g > b:
+            weight *= 0.15
+        votes[round(hue*24) % 24] += weight * sat**2 * (hi-lo)
+    def score(h):
+        return votes[h]*2 + votes[h-1] + votes[(h+1)%24]
+    main = max(range(24), key=score)
+    if not score(main):
+        return 'c6afff79f6d1'
+    other = max((h for h in range(24) if 4 <= (h-main)%24 <= 20), key=score)
+    if score(other) < 0.12 * score(main):
+        other = (main + 4) % 24
+    def pastel(h, saturation):
+        return ''.join('%02x' % round(255*v) for v in colorsys.hsv_to_rgb(h/24, saturation, 1))
+    return pastel(main,0.49) + pastel(other,0.38)
+
+
 def sheet(data, key):
     stream, count = idle(data, key)
     step = min(4, count//12)
@@ -73,4 +101,15 @@ def sheet(data, key):
                          check=True,timeout=8).stdout
     if not raw.startswith(b'\x89PNG\r\n\x1a\n') or struct.unpack_from('>II',raw,16)!=(528,704):
         raise ValueError('Invalid sheet')
-    return {'png':base64.b64encode(raw).decode('ascii')}
+    # Sample the same twelve frames without modifying the PNG transfer.
+    result = {'png':base64.b64encode(raw).decode('ascii')}
+    try:
+        sample = command[:command.index('-vf')] + [
+            '-vf', f"select='not(mod(n,{step}))',scale=24:24",
+            '-frames:v','12','-pix_fmt','rgb24','-f','rawvideo','pipe:1']
+        rgb = subprocess.run(sample, input=stream, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, check=True, timeout=4).stdout
+        result['palette'] = accent_pair(rgb)
+    except (subprocess.SubprocessError, OSError):
+        pass  # The artwork can still be used with the default colours.
+    return result

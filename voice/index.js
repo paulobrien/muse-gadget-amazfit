@@ -45,6 +45,35 @@ export default {
   }
 }
 
+// The internal container uses one newline-delimited reply per HTTP chunk.
+// TCP boundaries are arbitrary. Do not expose the final envelope to the phone.
+export async function readTurn(response,onClip) {
+  if (!onClip || !response.headers.get('content-type')?.startsWith('application/x-ndjson'))
+    return response.json()
+  const reader=response.body.getReader(), decoder=new TextDecoder()
+  let buffer='', length=0, final
+  try {
+    for (;;) {
+      const {done,value}=await reader.read()
+      if (done) break
+      length+=value.byteLength
+      if (length>180000) throw Error('Oversize reply')
+      buffer+=decoder.decode(value,{stream:true})
+      let end
+      while ((end=buffer.indexOf('\n'))>=0) {
+        const item=JSON.parse(buffer.slice(0,end))
+        buffer=buffer.slice(end+1)
+        if (final) throw Error('Trailing reply')
+        if (item.clip) onClip(item.clip)
+        else if (item.final) final=item.final
+        else throw Error('Invalid reply')
+      }
+    }
+    if (buffer || !final) throw Error('Truncated reply')
+    return final
+  } finally { reader.releaseLock() }
+}
+
 export class Room extends DurableObject {
   job = null
   lock = false
@@ -65,16 +94,25 @@ export class Room extends DurableObject {
         if (options.reload) {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
-          if ((await this.engine({health:true})).version !== 11) {
+          if ((await this.engine({health:true})).version !== 12) {
             await engine.destroy()
             return send({status:'restarting'})
           }
+        }
+        if (options.streamTest===true) {
+          let first
+          const last=await this.engine({stream:true,streamTest:true},clip=>{
+            if (clip.part===0 && clip.audio) first=Date.now()
+          })
+          return send({stream:!!first && last.part===1 && !!last.audio,
+            leadMs:first ? Date.now()-first : 0})
         }
         if (options.avatar === true) {
           // Exercise the same lookup and conversion without exposing the revision or image.
           const diagnostic = {avatar:'identity unavailable'}
           const id = await this.updatePicture(current,null,diagnostic)
-          return send(id ? {avatar:'ready',bytes:this.picture.data.byteLength} : diagnostic)
+          return send(id ? {avatar:'ready',bytes:this.picture.data.byteLength,
+            ...(options.theme ? {theme:!!this.picture.palette} : {})} : diagnostic)
         }
         const result = await this.invoke(current,{probe:true})
         return send({status:result.status,registered:result.registered,error:result.error,
@@ -115,10 +153,10 @@ export class Room extends DurableObject {
         return new Response(pic.data, {headers:{'content-type':'image/png','cache-control':'private, no-store'}})
       }
       if (this.lock) return busy()
-      if (!this.refresh) this.refresh = this.updatePicture(current,body.revision).finally(()=>{ this.refresh=null })
+      if (!this.refresh) this.refresh = this.updatePicture(current,body.theme===true ? null : body.revision).finally(()=>{ this.refresh=null })
       const id = await this.refresh
       if (await store.get('phone') !== fingerprint) return reject()
-      return send({revision:id})
+      return send({revision:id,palette:body.theme===true && this.picture?.id===id ? this.picture.palette : undefined})
     }
     if (allowed !== fingerprint && allowed !== code) return send({code})
     if (allowed === code) await store.put('phone',fingerprint)
@@ -128,15 +166,28 @@ export class Room extends DurableObject {
       const job = this.job
       if (!job || job.id !== body.id || job.user !== fingerprint || job.expires <= Date.now())
         return send({error:'Reply expired'})
-      if (!job.result) {
+      if (body.cancel===true && job.stream) {
+        this.job=null
+        job.clips.length=0
+        if (job.wake) job.wake()
+        return send({cancelled:true})
+      }
+      const requested=job.next
+      if (job.stream && body.part!==requested) return send({error:'Reply expired'})
+      if (!job.result && !job.clips.length) {
         // Keep this request open briefly so a ready reply can leave immediately.
         // The watch RPC allows 12.5 seconds including the phone connection.
         let timer
         try {
-          await Promise.race([job.pending, new Promise(resolve => { timer = setTimeout(resolve,3500) })])
+          await Promise.race([job.changed || job.pending, new Promise(resolve => { timer = setTimeout(resolve,3500) })])
         } finally { clearTimeout(timer) }
         if (job !== this.job || job.expires <= Date.now()) return send({error:'Reply expired'})
-        if (!job.result) return send({waiting:true})
+        if (requested!==job.next) return send({error:'Reply expired'})
+        if (!job.result && !job.clips.length) return send({waiting:true})
+      }
+      if (job.clips.length && !job.result?.error) {
+        job.next++
+        return send(job.clips.shift())
       }
       this.job = null
       return send(job.result)
@@ -144,7 +195,9 @@ export class Room extends DurableObject {
     if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
     if (typeof body.audio !== 'string' || !body.audio || body.audio.length > maxQuestion) return send({error:'Clip size'})
     this.lock = true
-    const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000}
+    const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
+      stream:body.stream===true, clips:[], next:0}
+    if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
     job.pending = this.run(job,current,body.audio)
     this.ctx.waitUntil(job.pending)
     return send({id:job.id})
@@ -164,45 +217,62 @@ export class Room extends DurableObject {
     let raw=''
     for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
     diagnostic.avatar='conversion failed'
-    const {png} = await this.engine({key,idle:btoa(raw)})
+    const {png,palette} = await this.engine({key,idle:btoa(raw)})
     if (!png || png.length>1600000 || !png.startsWith('iVBOR')) return null
-    const picture = {id, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
+    const picture = {id, palette:/^[a-f0-9]{12}$/.test(palette) ? palette : undefined, data:Uint8Array.from(atob(png), c=>c.charCodeAt(0)), expires:Date.now()+300000}
     this.picture=picture
     setTimeout(()=>{ if (this.picture===picture) this.picture=null },300000)
     return id
   }
 
-  async engine(payload) {
+  async engine(payload,onClip) {
     const request = new Request('http://voice/turn',{method:'POST',body:JSON.stringify(payload),
       headers:{'content-type':'application/json'},signal:AbortSignal.timeout(115000)})
     const response = await getContainer(this.env.ENGINE,'watch').fetch(request)
     if (!response.ok) throw Error('Engine failed')
-    return response.json()
+    return readTurn(response,onClip)
   }
 
-  async invoke(current,args) {
+  async invoke(current,args,onClip) {
     const device = await vault(this.env.VAULT,null,current)
-    let result = await this.engine({...args,device})
+    let result = await this.engine({...args,device},onClip)
     if (result.rotate) {
       Object.assign(device,result.rotate)
       await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
-      result = await this.engine({...args,device})
+      result = await this.engine({...args,device},onClip)
     }
     return result
   }
 
   async run(job,current,audio) {
     try {
-      const result = await this.invoke(current,{audio,inputSpeed})
+      let count=0, ms=0, encoded=0, firstClipMs
+      const check=part=>{
+        ms+=part.ms
+        encoded+=part.audio.length
+        if (part.part!==count || count>=9 || typeof part.audio!=='string' || !part.audio ||
+            !(part.ms>0) || ms>16000 || encoded>131104) throw Error('Invalid voice clip')
+      }
+      const onClip=part=>{
+        check(part)
+        if (!count) firstClipMs=Date.now()-job.startedAt
+        if (job!==this.job) return
+        job.clips.push({audio:part.audio,ms:part.ms,part:count++,more:true})
+        job.wake()
+        job.changed=new Promise(resolve=>{job.wake=resolve})
+      }
+      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream},job.stream ? onClip : null)
+      if (count && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
-        timings:result.timings,relayMs:Date.now()-job.startedAt}
+        timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}
       job.result = result.audio && result.audio.length <= 131072 ?
-        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs} : {error:result.error || 'No reply'}
+        {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
     } catch {
       this.last = {status:'Relay failed'}
       job.result = {error:'Relay failed'}
     } finally {
       this.lock = false
+      if (job.wake) job.wake()
       job.expires = Date.now()+25000
       setTimeout(()=>{ if (this.job === job) this.job = null },25000)
     }

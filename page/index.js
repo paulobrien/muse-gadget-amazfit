@@ -1,6 +1,6 @@
-import { VOICE_FILE } from '../lib/voice'
+import { VOICE_FILE, MAX_PARTS, partFile } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
-import { openSync, readSync, closeSync, O_RDONLY, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
+import { openSync, readSync, closeSync, O_RDONLY, renameSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
@@ -24,7 +24,9 @@ function eraseFile(path) {
 function erase() {
   const original = eraseFile(FILE)
   const reply = eraseFile(VOICE_FILE)
-  return eraseFile(RETURN_FILE) && original && reply
+  let cleaned=true
+  for (let i=0;i<MAX_PARTS;i++) if (!eraseFile(partFile(i))) cleaned=false
+  return eraseFile(RETURN_FILE) && original && reply && cleaned
 }
 
 function awake(active) {
@@ -62,6 +64,10 @@ Page(BasePage({
           return buffer
         } finally { closeSync({fd}) }
       },
+      writePart(path,data) {
+        if (!eraseFile(path)) throw Error('Cannot replace reply part')
+        writeFileSync({path,data})
+      },
       writeVoice: data => {
         if (!eraseFile(VOICE_FILE)) throw Error('Cannot replace voice reply')
         writeFileSync({ path: VOICE_FILE, data })
@@ -75,14 +81,26 @@ Page(BasePage({
       cancel: timer => clearInterval(timer)
     }, render)
     session.open()
+    let inbox, event
     try {
       const files = new TransferFile()
-      const inbox = files.getInbox ? files.getInbox() : files.inbox
-      const event = files.getInbox ? 'NEWFILE' : 'newfile'
+      inbox = files.getInbox ? files.getInbox() : files.inbox
+      event = files.getInbox ? 'NEWFILE' : 'newfile'
+    } catch (_) { /* Cached artwork still works without a Bluetooth inbox. */ }
+    try {
       stopSync = watchPortrait({
         size,now:()=>Date.now(),idle:()=>render.idle,awake,status:render.avatarStatus,
-        read:path=>readFileSync({path,encoding:'utf8'}),
-        write:(path,data)=>writeFileSync({path,data,encoding:'utf8'}),
+        read:path=>readFileSync({path,options:{encoding:'utf8'}}),
+        write:(path,data)=>writeFileSync({path,data,options:{encoding:'utf8'}}),
+        keep:(oldPath,newPath,length)=>{
+          // Only the inactive slot can be replaced. Avoid loading a full sheet in JS.
+          if (oldPath!==newPath && typeof renameSync==='function' && eraseFile(newPath)) {
+            renameSync({oldPath,newPath})
+            if (size(newPath)===length) return newPath
+          }
+          return oldPath
+        },
+        palette:render.palette,
         request:data=>this.request(data,{timeout:5000}),
         every:(fn,ms)=>setInterval(fn,ms),cancel:id=>clearInterval(id),
         listen:fn=>inbox.on(event,fn),unlisten:fn=>inbox.off(event,fn),

@@ -30,7 +30,7 @@ export async function relay(msg) {
         if (updating===job) updating=null
       })
     }
-    return {stage:avatar.stage,percent:avatar.percent}
+    return {stage:avatar.stage,percent:avatar.percent,revision:avatar.revision,palette:avatar.palette}
   }
   if (msg.op === 'start') {
     clear()
@@ -43,19 +43,23 @@ export async function relay(msg) {
     const check = await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0}
+    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true}
     expiry = setTimeout(clear,260000)
     return {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
-  if (msg.op === 'cancel') { clear(); return {} }
+  if (msg.op === 'cancel') {
+    clear()
+    if (f.job && f.stream) post('/result',key,{id:f.job,cancel:true}).catch(()=>{})
+    return {}
+  }
   if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= 2800) {
     f.audio += msg.chunk
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio})
+    const result = await post('/turn',key,{audio:f.audio,stream:f.stream})
     f.audio = ''
     f.job = result.id
     return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
@@ -64,18 +68,25 @@ export async function relay(msg) {
     let waitMs = 0
     if (!f.audio) {
       const start = Date.now()
-      const result = await post('/result',key,{id:f.job})
+      const result = await post('/result',key,{id:f.job,part:f.part})
       waitMs = Date.now()-start
+      if (f!==flight) return {error:'Cancelled'}
       if (result.waiting) return {waiting:true}
       if (!result.audio || result.audio.length > 131072) return {error:result.error || 'No reply'}
+      if ((result.part!=null || f.part>0 || result.more) && result.part!==f.part) return {error:'Reply order'}
+      f.more=result.more===true
       f.audio = result.audio
       f.ms = result.ms
       f.relayMs = result.relayMs
     }
     const chunk = f.audio.slice(f.offset,f.offset+2600)
     f.offset += chunk.length
-    if (f.offset === f.audio.length && f === flight) clear()
-    return {chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs}
+    const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more}
+    if (f.offset === f.audio.length && f === flight) {
+      if (!f.more) clear()
+      else { f.audio=''; f.offset=0; f.part++ }
+    }
+    return response
   }
   return {error:'Link lost'}
 }
@@ -90,10 +101,12 @@ function bounded(task, ms) {
   })
 }
 async function refresh(key,msg,job) {
-  const response = await bounded(post('/avatar',key,{revision:msg.revision}),60000)
+  const response = await bounded(post('/avatar',key,{revision:msg.revision,theme:true}),60000)
   if (response.error || flight) { job.stage='busy'; return }
   const revision = response.revision
   if (!/^[a-f0-9]{64}$/.test(revision)) { job.stage='pending'; return }
+  job.palette=typeof response.palette==='string' && /^[a-f0-9]{12}$/.test(response.palette) ? response.palette : ''
+  job.revision=revision
   if (revision===msg.revision) { job.stage='current'; return }
   const slot = msg.slot
   job.stage='download'
@@ -158,7 +171,7 @@ async function refresh(key,msg,job) {
   if (size<0 || size>1600000) { job.stage='size'; return }
   job.stage='outbox'
   const outbox = transferFile.getOutbox ? transferFile.getOutbox() : transferFile.outbox
-  const file = outbox.enqueueFile(path,{type:'muse',slot,revision,size})
+  const file = outbox.enqueueFile(path,{type:'muse',slot,revision,size,palette:job.palette})
   if (!file || !file.on) { job.stage='outboxError'; return }
   job.stage='transfer'
   await new Promise(resolve=>{

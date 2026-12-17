@@ -6,7 +6,7 @@ import unittest
 import zlib
 from unittest.mock import AsyncMock, Mock
 
-from portrait import get_ffmpeg_exe, idle, read_key, sheet, source_key
+from portrait import accent_pair, get_ffmpeg_exe, idle, read_key, sheet, source_key
 
 PATH = '/api/gadget/identity/avatar?file=coat'
 KEY = hashlib.sha256(PATH.encode()+b'\x00'+b'1234').hexdigest()
@@ -37,7 +37,12 @@ class Avatar(unittest.IsolatedAsyncioTestCase):
 
     def test_convert_and_reject_tampering(self):
         data = fixture()
-        self.assertTrue(sheet(data, KEY)['png'].startswith('iVBOR'))
+        rendered=sheet(data, KEY)
+        self.assertTrue(rendered['png'].startswith('iVBOR'))
+        self.assertRegex(rendered['palette'],r'^[a-f0-9]{12}$')
+        self.assertEqual(accent_pair(bytes(1728)), 'c6afff79f6d1')
+        self.assertNotEqual(accent_pair(bytes([15,30,200])*576),
+                            accent_pair(bytes([200,30,15])*576))
         with self.assertRaises(ValueError): idle(data,'0'*64)
         with self.assertRaises(ValueError): idle(data[:-1],KEY)
         with self.assertRaises(ValueError): idle(data[:-1]+bytes([data[-1]^1]),KEY)

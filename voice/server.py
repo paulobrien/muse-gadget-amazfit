@@ -23,13 +23,38 @@ SETTLED_IDLE = 0.95
 INPUT_SPEEDS = (1, 2, 4, 8, 16, 32, 64)
 
 
+class Segments:
+    """Publish independently playable Opus files. Leave enough PCM for a final file."""
+    def __init__(self, emit):
+        self.emit = emit
+        self.offset = self.index = 0
+
+    def take(self, audio, end):
+        pcm = bytes(audio[self.offset:end])
+        # A new Opus encoder has lookahead. Flush the last frame at each join.
+        encoded = encode(pcm + bytes(960))
+        part = {'audio': base64.b64encode(encoded).decode(), 'ms': len(pcm)//48,
+                'part': self.index}
+        self.index += 1
+        self.offset = end
+        return part
+
+    def push(self, audio):
+        # Prefer low-energy joins between 1.9 and 2.4 seconds, on packet boundaries.
+        while len(audio) - self.offset >= 2580*48:
+            end = min(range(self.offset+2400*48, self.offset+1880*48, -960),
+                      key=lambda i: pcm_rms(audio[i-480:i+480]))
+            self.emit(self.take(audio, end))
+
+
 class Reply:
     # This is a memory sink, not a speaker. Report zero pending samples so
     # the SDK can drain received audio without a second real-time playback.
     queue_bytes = LIMIT
     queued_bytes = 0
 
-    def __init__(self):
+    def __init__(self, segments=None):
+        self.segments = segments
         self.audio = bytearray()
         self.call = None
         self.eof = self.working = self.settled = self.completed = False
@@ -80,6 +105,8 @@ class Reply:
                 self.first = self.last
             self.update_timeout()
         self.audio.extend(data[:LIMIT-len(self.audio)])
+        if self.segments:
+            self.segments.push(self.audio)
         if len(self.audio) == LIMIT:
             raise Full()
         return 0
@@ -184,10 +211,11 @@ def register(device, vm, metrics=None):
     return current.result
 
 
-async def voice_turn(link, node, pcm, metrics, speed=1):
+async def voice_turn(link, node, pcm, metrics, speed=1, emit=None):
     """One admission and explicit end-call per recording, even on a warm link."""
     started = time.monotonic()
-    reply = Reply()
+    segments = Segments(emit) if emit else None
+    reply = Reply(segments)
     deadline = 35 + max(0, len(pcm) / 48000 - 10)
     call = MeasuredCall(link, device_id=node, half_duplex=True, idle_timeout=NORMAL_IDLE,
                         overall_timeout=deadline, cleanup_timeout=3, on_event=reply.event)
@@ -223,12 +251,16 @@ async def voice_turn(link, node, pcm, metrics, speed=1):
     if not reply.audio:
         return {'error': 'No voice reply'}
     encoding = time.monotonic()
+    if segments and segments.index:
+        result = segments.take(reply.audio, len(reply.audio))
+        metrics.update(encodeMs=elapsed(encoding), parts=segments.index)
+        return result
     audio = base64.b64encode(encode(bytes(reply.audio))).decode()
     metrics['encodeMs'] = elapsed(encoding)
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1):
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -240,12 +272,12 @@ async def exchange(device, vm, pcm, metrics, speed=1):
 
     control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -281,7 +313,7 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             return {'status': 'ready'}
         metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        return await voice_turn(link, node, pcm, metrics, speed)
+        return await voice_turn(link, node, pcm, metrics, speed, emit)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -313,9 +345,16 @@ def failure_code(exc):
     return known.get(str(exc),type(exc).__name__)
 
 
-def turn(payload):
+def turn(payload, emit=None):
+    if emit and payload.get('streamTest') is True:
+        # Admin transport test. No device identity, network call or user audio.
+        clips = Segments(emit)
+        pcm = b'\0' * (48000 * 3)
+        clips.push(pcm)
+        time.sleep(0.5)
+        return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':11}
+        return {'version':12}
     if 'idle' in payload:
         return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'])
     portrait = payload.get('portrait') is True
@@ -354,7 +393,7 @@ def turn(payload):
         speed = payload.get('inputSpeed', 1) if pcm is not None else 1
         if type(speed) is not int or speed not in INPUT_SPEEDS:
             return {'error': 'Invalid input speed'}
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed))
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:
@@ -370,12 +409,40 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def stream_turn(self, payload):
+        self.protocol_version = 'HTTP/1.1'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/x-ndjson')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.close_connection = True
+
+        def send(value):
+            data = json.dumps(value, separators=(',', ':')).encode() + b'\n'
+            self.wfile.write(b'%x\r\n' % len(data) + data + b'\r\n')
+            self.wfile.flush()
+
+        try:
+            try:
+                result = turn(payload, lambda part: send({'clip': part}))
+            except Exception:
+                result = {'error':'Relay error'}
+            send({'final': result})
+            self.wfile.write(b'0\r\n\r\n')
+        except OSError:
+            pass
+
     def do_POST(self):
         try:
             size = int(self.headers.get('Content-Length', 0))
             if self.path != '/turn' or not 0 < size <= 1410000:
                 return self.send_error(400)
-            result = turn(json.loads(self.rfile.read(size)))
+            payload = json.loads(self.rfile.read(size))
+            if payload.get('stream') is True:
+                return self.stream_turn(payload)
+            result = turn(payload)
         except Exception:
             result = {'error': 'Relay error'}
         body = json.dumps(result).encode()

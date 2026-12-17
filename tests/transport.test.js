@@ -65,7 +65,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   const watchClock = class extends Date { static now() { return ms+90000 } }
   const phoneClock = class extends Date { static now() { return ms+10000 } }
   const inbox = new EventEmitter()
-  let check, parcel, download
+  let check, parcel, download, release, offline=false
   inbox.getNextFile=()=>{const f=parcel;parcel=null;return f}
   const revision='b'.repeat(64)
   const phone = environment({
@@ -95,10 +95,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     fetch: async ({url,headers,body}) => {
       if (url.endsWith('/link')) return {body:{key:'a'.repeat(64)}}
       assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
-      if (url.endsWith('/avatar')) return {body:{revision}}
+      if (url.endsWith('/avatar')) return {body:{revision,palette:'ff99aa94ecff'}}
       if (url.endsWith('/status')) return {body:approved?{ready:true}:{code:'1234ab789def'}}
       if (url.endsWith('/turn')) {
         ms += 700
+        assert.equal(JSON.parse(body).stream,true)
         turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
@@ -106,6 +107,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       ms += 2000
       assert.ok(url.endsWith('/result'))
       assert.equal(JSON.parse(body).id,'job')
+      if (turns===3) {
+        const part=JSON.parse(body).part
+        if (part===1) await new Promise(resolve=>{ release=resolve })
+        return {body:{part,more:part===0,audio:sample.toString('base64'),ms:1600,relayMs:part?4800:undefined}}
+      }
       return {body:polls++?{audio:sample.toString('base64'),ms:1800,relayMs:3500}:{waiting:true}}
     },
     sideService: { appInfo: { app: { appName: 'Muse' } } },
@@ -147,7 +153,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     offMessage: (name, fn) => messages.off(name, fn)
   }
   const device = {
-    '@zos/ble/TransferFile': { default:class { getInbox() { return inbox } } },
+    '@zos/ble/TransferFile': { default:class { getInbox() { if (offline) throw Error('offline'); return inbox } } },
     '@zos/app': osApp, '@zos/ble': ble,
     '@zos/utils': { log, EventBus: EventEmitter, px: n => n },
     '@zos/timer': { setTimeout, clearTimeout },
@@ -163,8 +169,20 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       },
       closeSync() { closed++ },
       statSync: ({path}) => files.has(path) ? { size: files.get(path).byteLength } : undefined,
-      readFileSync: ({path}) => files.get(path),
-      writeFileSync: ({path, data}) => files.set(path, data.slice(0)),
+      readFileSync: ({path,options}) => {
+        if (path==='muse-outfit.json') assert.equal(options.encoding,'utf8')
+        return files.get(path)
+      },
+      writeFileSync: ({path, data,options}) => {
+        if (path==='muse-outfit.json') assert.equal(options.encoding,'utf8')
+        files.set(path,data.slice(0))
+      },
+      renameSync:({oldPath,newPath})=>{
+        if (!files.has(oldPath)) return -1
+        files.set(newPath,files.get(oldPath))
+        files.delete(oldPath)
+        return 0
+      },
       rmSync: ({path}) => files.delete(path) ? 0 : 1
     },
     '@zos/ui': {
@@ -362,6 +380,25 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     tap('Done')
     assert.ok(shown().includes('Record'))
     assert.equal(files.size,0)
+    recording=audio
+    tap('Record')
+    timer()
+    tap('Stop & send')
+    timer()
+    await waitFor('Buffering')
+    assert.equal(played,'data://muse-voice-0.opus')
+    assert.deepEqual(Buffer.from(files.get('muse-voice-0.opus')),sample)
+    for(let i=0;i<60 && !release;i++) await new Promise(resolve=>setTimeout(resolve,3))
+    release()
+    await waitFor('Muse reply')
+    assert.equal(played,'data://muse-voice-1.opus')
+    const completePlays=plays
+    const completeSends=sends
+    tap('Play reply')
+    assert.equal(plays,completePlays+2)
+    assert.equal(sends,completeSends)
+    tap('Done')
+    assert.equal(files.size,0)
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.equal(download.headers['X-Muse-Revision'],revision)
@@ -369,7 +406,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(JSON.parse(files.get('muse-outfit.json')).revision,revision)
     assert.equal(face.visible,false)
     assert.ok(shown().includes('Avatar updated'))
-    const sheet=widgets.find(w=>w.src==='data://download/resolved/muse-0.png')
+    const sheet=widgets.find(w=>w.src==='data://cached-muse-0.png')
+    assert.equal(widgets.find(w=>w.text==='Record').normal_color,0xff99aa)
     assert.ok(sheet)
     drag(sheet,65,89)
     assert.equal(level,40)
@@ -383,6 +421,17 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(sheet.pos_x<0 || sheet.pos_y<0)
     assert.ok(shown().includes('Muse'))
     assert.ok(shown().includes('Avatar updated'))
+    page.onDestroy()
+    offline=true
+    const previous=widgets.length
+    assert.ok(files.has('cached-muse-0.png'))
+    assert.equal(JSON.parse(files.get('muse-outfit.json')).path,'cached-muse-0.png')
+    page.onInit()
+    page.build()
+    const restored=widgets.slice(previous)
+    assert.ok(restored.length>5,'Page reinitialised')
+    assert.ok(restored.some(w=>w.src==='data://cached-muse-0.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
+    assert.equal(restored.find(w=>w.text==='Record').normal_color,0xff99aa)
   } finally {
     page?.onDestroy?.()
     const face = widgets.find(w=>w.type===5)

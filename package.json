@@ -1,6 +1,6 @@
 {
   "name": "muse-gadget-zepp",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "private": true,
   "type": "module",
   "scripts": {

@@ -6,7 +6,7 @@ import { digest } from '../voice/vault.js'
 
 async function setup(idle=false) {
   const timers = new Map()
-  const context = createContext({ crypto, TextEncoder, Response, URL, atob, btoa,
+  const context = createContext({ crypto, TextEncoder, TextDecoder, Response, URL, atob, btoa,
     setTimeout(fn, delay) { timers.set(delay,fn); return delay },
     clearTimeout(delay) { timers.delete(delay) }
   })
@@ -29,7 +29,7 @@ async function setup(idle=false) {
       headers:{Authorization:'Bearer '+key},body:JSON.stringify(body)}))
     return res.json()
   }
-  if (idle) return {room,storage,key,post}
+  if (idle) return {room,storage,key,post,readTurn:worker.namespace.readTurn}
   const job = await post('turn',{audio:'input'})
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
@@ -80,7 +80,7 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   room.engine = async args => {
     assert.equal(atob(args.idle),'pack')
     assert.equal(args.key,source)
-    return {png:'iVBORw0KGgo='}
+    return {png:'iVBORw0KGgo=',palette:'abc123ff9911'}
   }
   const get = id=>room.fetch(new Request('https://test/portrait',
     {headers:{Authorization:'Bearer '+key,'X-Muse-Revision':id}}))
@@ -91,6 +91,9 @@ test('avatar uses only the paired identity and refuses the wrong phone or revisi
   room.picture=null
   assert.equal((await post('avatar',{revision})).revision,revision)
   assert.equal(reads,1)
+  const themed=await post('avatar',{theme:true,revision})
+  assert.equal(themed.palette,'abc123ff9911')
+  assert.equal(themed.revision,revision)
   storage.set('phone',(await digest(key)).slice(0,12))
   assert.equal((await get(revision)).status,403)
   assert.equal((await post('avatar',{})).error,'Access denied')
@@ -139,4 +142,56 @@ test('long inputs have a separate limit from replies', async () => {
   assert.ok(job.id)
   await room.job.pending
   assert.deepEqual(await post('result',job),{error:'No reply'})
+})
+
+test('only the expected part can leave the room, including before completion',async()=>{
+  const {room,post}=await setup(true)
+  let emit,finish
+  room.invoke=(_,args,fn)=>new Promise(resolve=>{emit=fn;finish=resolve})
+  const job=await post('turn',{stream:true,audio:'clip'})
+  const get=part=>post('result',{...job,part})
+  assert.equal((await get(1)).error,'Reply expired')
+  const first=get(0)
+  emit({part:0,ms:2200,audio:'abcd'})
+  assert.deepEqual(await first,{audio:'abcd',part:0,ms:2200,more:true})
+  assert.equal((await get(0)).error,'Reply expired')
+  assert.equal(room.lock,true)
+  finish({part:1,ms:1234,audio:'efgh'})
+  const last=await get(1)
+  assert.equal(last.audio,'efgh')
+  assert.equal(last.more,false)
+  assert.equal(room.lock,false)
+  assert.equal(room.job,null)
+  assert.equal((await get(1)).error,'Reply expired')
+})
+
+test('split container chunks and truncated replies',async()=>{
+  const {readTurn}=await setup(true)
+  const response=new Response(new ReadableStream({
+    start(controller) {
+      const raw=JSON.stringify({clip:{part:0}})+'\n'+JSON.stringify({final:{part:1}})+'\n'
+      for(const c of raw) controller.enqueue(new TextEncoder().encode(c))
+      controller.close()
+    }
+  }),{headers:{'content-type':'application/x-ndjson'}})
+  const parts=[]
+  const result=await readTurn(response,part=>parts.push(part.part))
+  assert.deepEqual(parts,[0])
+  assert.equal(result.part,1)
+  await assert.rejects(readTurn(new Response('{"clip":{}\n',{headers:{'content-type':'application/x-ndjson'}}),()=>{}))
+})
+
+test('a cancelled stream drops pending audio and does not admit a second call during cleanup',async()=>{
+  const {room,post}=await setup(true)
+  let finish
+  room.invoke=()=>new Promise(resolve=>{finish=resolve})
+  const job=await post('turn',{stream:true,audio:'clip'})
+  const pending=room.job.pending
+  assert.deepEqual(await post('result',{...job,cancel:true}),{cancelled:true})
+  assert.equal(room.job,null)
+  assert.equal(room.lock,true)
+  finish({audio:'abcd',ms:20})
+  await pending
+  assert.equal(room.lock,false)
+  assert.equal((await post('result',{...job,part:0})).error,'Reply expired')
 })

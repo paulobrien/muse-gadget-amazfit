@@ -61,9 +61,10 @@ test('a failed check retries, reports progress and releases the display after a 
   let tick, now=0, receive, incoming, idle=true
   const messages=[], holds=[], requests=[]
   const stages=[{stage:'busy'},{stage:'checking'},{stage:'transfer',percent:42},{stage:'sent'}]
+  let saved=''
   const close=watchPortrait({
     idle:()=>idle,now:()=>now,awake:v=>holds.push(v),status:v=>messages.push(v),
-    size:()=>999,read:()=>'',write:()=>{},display:()=>true,
+    size:()=>999,read:()=>saved,write:(_,data)=>{saved=data},display:()=>true,
     listen:fn=>{receive=fn},unlisten:()=>{},
     next:()=>{const f=incoming;incoming=null;return f},
     every:fn=>{tick=fn;return 3},cancel:()=>{},
@@ -97,9 +98,10 @@ test('a failed check retries, reports progress and releases the display after a 
 test('a slow transfer cannot hold the screen indefinitely or override a late success', async () => {
   let now=0, tick, receive, incoming, finish
   const holds=[], labels=[]
+  let saved=''
   const close=watchPortrait({
     idle:()=>true,now:()=>now,awake:v=>holds.push(v),status:v=>labels.push(v),
-    size:()=>3,read:()=>'',write:()=>{},display:()=>true,
+    size:()=>3,read:()=>saved,write:(_,data)=>{saved=data},display:()=>true,
     listen:fn=>{receive=fn},unlisten:()=>{},next:()=>incoming,
     every:fn=>{tick=fn;return 4},cancel:()=>{},
     request:()=>new Promise(resolve=>{finish=resolve})
@@ -116,5 +118,29 @@ test('a slow transfer cannot hold the screen indefinitely or override a late suc
   finish({stage:'failed'})
   await Promise.resolve()
   assert.equal(labels.at(-1),'Avatar updated')
+  close()
+})
+
+test('old binary metadata restores offline and obtains a matching palette without replacing the image',async()=>{
+  let saved, tick, request, message
+  const old={revision:'f'.repeat(64),size:801,path:'download/muse-1.png',slot:1}
+  const shown=[],colours=[]
+  saved=Uint8Array.from(JSON.stringify(old),s=>s.charCodeAt(0)).buffer
+  const close=watchPortrait({
+    read:()=>saved,write:(key,value)=>{saved=value},
+    idle:()=>true,now:()=>1,size:()=>801,status:v=>{message=v},
+    display:s=>{shown.push(s);return true},palette:s=>colours.push(s),
+    listen:()=>{},next:()=>null,unlisten:()=>{},
+    every:fn=>{tick=fn;return 1},cancel:()=>{},
+    request:async req=>{request=req;return {stage:'current',revision:old.revision,palette:'ff8080ffff80'}}
+  })
+  assert.deepEqual(shown,['data://download/muse-1.png'])
+  tick()
+  await Promise.resolve()
+  assert.equal(request.revision,old.revision)
+  assert.equal(colours.at(-1),'ff8080ffff80')
+  assert.equal(JSON.parse(saved).palette,colours.at(-1))
+  assert.equal(message,'')
+  assert.equal(shown.length,1)
   close()
 })

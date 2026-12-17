@@ -109,7 +109,7 @@ Each live run used the same 2.02-second synthesised question. Time to first audi
 | 8× | 0.250 s | 1.273 s | 2.358 s | 3.36 s | 6.881 s |
 | 16× | 0.124 s | 1.322 s | 2.338 s | 5.44 s | 8.813 s |
 
-There was one observation per speed. Reply lengths varied, so total time is a poor way to rank the input speeds. Fresh media connections took 401–522 ms with warm control registration. For the 4× call the relay reused the 2× media connection after an acknowledged end-call, with a fresh SDK VoiceCall. Production retains separate media connections per question to avoid carrying an authenticated transport across requests and event loops. The watch still waits for the full reply. Test longer questions with natural pauses on the watch before assuming recognition quality or extrapolating these times.
+There was one observation per speed. Reply lengths varied, so total time is a poor way to rank the input speeds. Fresh media connections took 401–522 ms with warm control registration. For the 4× call the relay reused the 2× media connection after an acknowledged end-call, with a fresh SDK VoiceCall. Production retains separate media connections per question to avoid carrying an authenticated transport across requests and event loops. Those watch builds waited for the full reply. Test longer questions with natural pauses on the watch before assuming recognition quality or extrapolating these times.
 
 ### Longer listening trials
 
@@ -122,7 +122,7 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 | 32× | 29.36 s | 734/734 | 1.492 s | 7.080 s | 9.507 s | 14.110 s |
 | 64× | 29.40 s | 735/735 | 1.320 s | 6.484 s | 8.726 s | 13.863 s |
 
-64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. The phone transfer and full-reply playback path remain unchanged.
+64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
 ## Avatar relay in 0.4.0
 
@@ -144,4 +144,12 @@ The authenticated check returns only an avatar status and, when ready, the conve
 
 The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of compressed question data before base64 encoding. The decoder accepts up to 31 seconds of PCM to allow the last packet to finish. The voice call deadline stays at 35 seconds for a short question and grows by the extra recording time beyond 10 seconds. The response remains limited to 16 seconds and 96 KiB. Long pauses can still be interpreted as the end of a spoken turn.
 
-The Worker includes relayMs with each successful result. The watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
+The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
+
+## Progressive delivery and avatar colours in 0.4.7
+
+New clients set `stream:true` on a voice turn. The container emits newline-delimited JSON records over chunked HTTP. On each 2.58 seconds of available PCM it finds a quieter join between 1.9 and 2.4 seconds. Each file uses a fresh Opus encoder and one trailing 20 ms packet to flush lookahead. The Worker authenticates the phone and job, enforces sequential part numbers and wakes the next poll as soon as a clip is available. Only the final response carries the relay duration. Short answers, older clients and older servers retain single-file playback. Cancelling drops queued parts without resending the question. An admitted call can still finish on the service.
+
+The watch keeps up to nine files for local replay. A slower Bluetooth link or player setup can introduce gaps. The SDK limits its own queued playback to five seconds. A synthetic instantaneous seven-second burst overflowed that limit. A paced 7.4-second mock reply including late speech passed. Run `voice/test_stream.py` in the same isolated image as the audio tests to check progressive HTTP delivery. An authenticated admin probe with `streamTest: true` sends generated silence through the internal container connection, pauses 500 ms and returns only a success flag and the measured lead time. It does not contact Muse.
+
+The relay derives a palette from downsampled animation frames in memory. It weights the lower centre of the avatar, picks two distinct hues and falls back to the default theme for a neutral image. Palette lookup uses the same paired-phone check as the animation. No image data is included in the watch preview or the admin check.

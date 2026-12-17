@@ -529,3 +529,52 @@ test('launcher has the Muse name, unchanged app ID and a 124px transparent PNG',
   assert.equal(png.readUInt32BE(20),124)
   assert.equal(png[25],6)
 })
+
+test('reply parts arrive during playback, and cancellation suppresses every late part',async()=>{
+  for(const cancel of [true,false]) {
+    const d=pair(),saved=new Map()
+    let gets=0,resume,cancels=0
+    const every=d.every,stop=d.cancel
+    d.every=(fn,delay)=>{
+      if (delay===100) return every(fn,delay)
+      queueMicrotask(fn)
+      return 99
+    }
+    d.cancel=id=>{if (id!==99) stop(id)}
+    d.writePart=(path,data)=>saved.set(path,data.byteLength)
+    d.size=path=>saved.get(path) || d.file
+    d.request=async msg=>{
+      if (msg.op==='start') return {ready:true}
+      if (msg.op==='put') return msg.at===7800 ? {waiting:true} : {next:msg.at+msg.chunk.length}
+      if (msg.op==='cancel') { cancels++;return {} }
+      const part=gets++
+      if (part===1) await new Promise(resolve=>{resume=resolve})
+      return {ms:2100,chunk:'YWJj',at:0,total:4,part,more:part===0}
+    }
+    d.app.muse()
+    await flush()
+    assert.equal(d.state.phase,'loading')
+    assert.equal(saved.size,1)
+    d.play.emit('PREPARE',true)
+    if (cancel) d.app.main()
+    resume()
+    await flush()
+    if (cancel) {
+      assert.equal(cancels,1)
+      assert.equal(saved.size,1)
+      assert.equal(d.state.phase,'ready')
+      assert.equal(d.state.voice,false)
+    } else {
+      assert.equal(saved.size,2)
+      assert.equal(d.state.phase,'playing')
+      assert.equal(d.play.input.file,'data://muse-voice-0.opus')
+      d.play.emit('COMPLETE')
+      assert.equal(d.play.input.file,'data://muse-voice-1.opus')
+      d.play.emit('PREPARE',true)
+      d.play.emit('COMPLETE')
+      assert.equal(d.state.phase,'ready')
+      assert.equal(d.play.starts,2)
+    }
+    d.app.close()
+  }
+})
