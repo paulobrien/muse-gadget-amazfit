@@ -72,12 +72,17 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     network:{downloader:{downloadFile(args) {
       download=args
       const task={}
-      setImmediate(()=>task.onSuccess({statusCode:200}))
+      setImmediate(()=>task.onSuccess({statusCode:200,filePath:'data://download/resolved/muse-0.png'}))
       return task
     }}},
-    image:{convert:async args=>({...args,options:{size:512}})},
+    image:{convert:async args=>{
+      assert.equal(args.filePath,'data://download/resolved/muse-0.png')
+      assert.equal(args.targetFilePath,args.filePath)
+      // A successful phone conversion can leave size reporting to the inbox.
+      return {targetFilePath:args.targetFilePath}
+    }},
     transferFile:{inbox:new EventEmitter(),getOutbox:()=>({enqueueFile(filePath,params) {
-      const file=Object.assign(new EventEmitter(),{filePath,params})
+      const file=Object.assign(new EventEmitter(),{filePath,params,fileSize:512})
       setImmediate(()=>{
         parcel=file
         inbox.emit('NEWFILE')
@@ -364,7 +369,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(JSON.parse(files.get('muse-outfit.json')).revision,revision)
     assert.equal(face.visible,false)
     assert.ok(shown().includes('Avatar updated'))
-    const sheet=widgets.find(w=>w.src==='data://download/muse-0.png')
+    const sheet=widgets.find(w=>w.src==='data://download/resolved/muse-0.png')
     assert.ok(sheet)
     drag(sheet,65,89)
     assert.equal(level,40)

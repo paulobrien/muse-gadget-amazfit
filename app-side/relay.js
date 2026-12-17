@@ -97,23 +97,70 @@ async function refresh(key,msg,job) {
   if (revision===msg.revision) { job.stage='current'; return }
   const slot = msg.slot
   job.stage='download'
-  const filePath = 'data://download/muse-sheet.png'
-  await bounded(new Promise((ok,fail)=>{
-    const task = network.downloader.downloadFile({
-      url:endpoint+'/portrait',filePath,timeout:60000,
-      headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision}
-    })
-    task.onSuccess = ev=>Number(ev.statusCode)===200 ? ok() : fail()
-    task.onFail = fail
-  }),65000)
+  const name='muse-'+slot+'.png'
+  const target='data://download/'+name
+  function download(filePath) {
+    return bounded(new Promise((ok,fail)=>{
+      const task = network.downloader.downloadFile({
+        url:endpoint+'/portrait',filePath,timeout:60000,
+        headers:{Authorization:'Bearer '+key,'X-Muse-Revision':revision}
+      })
+      task.onSuccess = ev=>Number(ev.statusCode)===200 ?
+        ok(ev.filePath || ev.tempFilePath || filePath) : fail()
+      task.onFail = fail
+    }),65000)
+  }
+  const interrupted=()=>flight || settings.settingsStorage.getItem(KEY)!==key
+  const filePath=await download(target)
+  if (interrupted()) { job.stage='busy'; return }
+  if (typeof image==='undefined' || !image || typeof image.convert!=='function') {
+    job.stage='noConverter'
+    return
+  }
   job.stage='convert'
-  const result = await bounded(image.convert({filePath,targetFilePath:'data://download/muse-'+slot+'.png'}),45000)
-  if (flight || settings.settingsStorage.getItem(KEY)!==key) { job.stage='busy'; return }
-  const size = result.options.size
-  if (!(size>0 && size<=1600000)) { job.stage='size'; return }
+  // Match the Zepp download sample. Convert the returned path in place.
+  // A renamed temporary file needs an explicit destination for the watch.
+  let destination=filePath===name || filePath.endsWith('/'+name) ? filePath : target
+  async function convert(source) {
+    const result=await image.convert({filePath:source,targetFilePath:destination})
+    if (result===false) throw Error('Conversion rejected')
+    return result
+  }
+  let result
+  try {
+    result=await bounded(convert(filePath),45000)
+  } catch (error) {
+    // Never overlap two conversions after a timeout. On an explicit rejection,
+    // retry once using separate source and destination files.
+    if (error && error.message==='Avatar timeout') { job.stage='convertTimeout'; return }
+    if (interrupted()) { job.stage='busy'; return }
+    job.stage='download'
+    const source=await download('data://download/muse-sheet.png')
+    if (interrupted()) { job.stage='busy'; return }
+    destination=target
+    job.stage='convert'
+    try {
+      result=await bounded(convert(source),45000)
+    } catch (retry) {
+      job.stage=retry && retry.message==='Avatar timeout' ? 'convertTimeout' : 'convertError'
+      return
+    }
+  }
+  job.stage='metadata'
+  if (interrupted()) { job.stage='busy'; return }
+  const path=(result && result.targetFilePath) || destination
+  if (typeof path!=='string' || !(path===name || path.endsWith('/'+name))) {
+    job.stage='badPath'
+    return
+  }
+  const rawSize=result && (result.options && result.options.size || result.size)
+  const size=Number(rawSize) || 0
+  if (size<0 || size>1600000) { job.stage='size'; return }
+  job.stage='outbox'
   const outbox = transferFile.getOutbox ? transferFile.getOutbox() : transferFile.outbox
+  const file = outbox.enqueueFile(path,{type:'muse',slot,revision,size})
+  if (!file || !file.on) { job.stage='outboxError'; return }
   job.stage='transfer'
-  const file = outbox.enqueueFile(result.targetFilePath,{type:'muse',slot,revision,size})
   await new Promise(resolve=>{
     let timer, done=false
     const finish=stage=>{
@@ -139,7 +186,7 @@ async function refresh(key,msg,job) {
     file.on('change',ev=>state(ev.data.readyState))
     try {
       file.on('progress',ev=>{
-        const n=Math.floor(100*ev.data.loadedSize/size)
+        const n=Math.floor(100*ev.data.loadedSize/(size || ev.data.fileSize || file.fileSize))
         if (done || !(n>=0 && n<=100) || n<=job.percent) return
         job.percent=n
         reset()
