@@ -25,6 +25,21 @@ function device() {
   return media
 }
 
+test('prepare only on confirmed Speak and keep Test mic offline',()=>{
+  for (const local of [false,true]) {
+    const d=rig()
+    let n=0
+    d.preflight=()=>{n++}
+    if (local) d.app.testMic()
+    else d.app.main()
+    assert.equal(n,0)
+    d.rec.emit('START',true)
+    assert.equal(n,local ? 0 : 1)
+    d.advance(600)
+    assert.equal(n,local ? 0 : 1)
+  }
+})
+
 function rig() {
   let ms = 0, interval = null
   const d = {

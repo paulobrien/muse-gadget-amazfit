@@ -8,7 +8,7 @@ import {startVoice,VOICE_FILE,checksum,partFile} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
-async function simulate({early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+async function simulate({statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
   const downloaded=[],opened=[]
   let statusChecks=0, turns=0, packedUp=false, packedDown=false
   function audio(ms,seed) {
@@ -35,7 +35,7 @@ async function simulate({early=false,binary=true,framed=false,preflightAge=null,
     settings:{settingsStorage:{getItem:()=> 'test'}},
     setTimeout:schedule,clearTimeout:clear,Date:{now:()=>now},
     fetch:async ({url,body})=>{
-      if (url.endsWith('/status')) { statusChecks++; return {body:{ready:true}} }
+      if (url.endsWith('/status')) { statusChecks++; if(statusDelay && statusChecks===1) await delay(statusDelay); return {body:{ready:true}} }
       if (url.endsWith('/turn')) {
         assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
         assert.equal(!!JSON.parse(body).early,early)
@@ -186,6 +186,10 @@ test('packing preserves every byte in both directions and a stale connection che
   assert.equal(warm.statusChecks,1)
   assert.deepEqual(warm.fetched,[0,1,2,3,4])
   assert.ok(warm.saved.length<5)
+  const crossed=await simulate({...options,preflightAge:20,statusDelay:200})
+  assert.equal(crossed.statusChecks,1)
+  const stuck=await simulate({...options,preflightAge:20,statusDelay:800})
+  assert.equal(stuck.statusChecks,2)
   const stale=await simulate({...options,preflightAge:36000})
   assert.equal(stale.statusChecks,2)
   const legacy=await simulate({...options,binary:false})

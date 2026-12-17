@@ -86,14 +86,15 @@ def summary(report, days=30, recent=5, now=None):
     add('Upload kB/s', 'up', divisor=1)
     add('Download kB/s', 'down', divisor=1)
     if turns and recent:
-        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess']
+        lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess   kbps']
         for turn in turns[:recent]:
             dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
             outcome = turn['outcome'] if turn['outcome'] in ('reply', 'failed', 'cancelled') else '?'
             row = measurements(turn)
             parts = [f"{row[field]/1000:9.2f}" if field in row else '        -'
                      for field in ('clipMs', 'replyMs', 'relayMs', 'totalMs', 'toPlay', 'excess')]
-            lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts))
+            lines.append(f"{dt:%Y-%m-%d %H:%M}   {outcome:9} " + ' '.join(parts)
+                         + f" {turn.get('replyKbps','-'):>6}")
     details = [t for t in turns[:recent] if 'maxGapMs' in t]
     if details:
         lines += ['', 'Delivery timings in ms. After is audio delivered before the largest uncovered gap.',

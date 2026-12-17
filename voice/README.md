@@ -161,6 +161,12 @@ For four live listening tests, the relay sent a different 29-second synthetic se
 
 64× is the configured pacing target. The live relay achieved about 22× over the full recording. The fastest first audio and fastest send were at that setting. The 8× trial finished slightly sooner overall with a shorter reply. There was one trial per setting, so these results do not establish a consistent end-to-end winner. Test natural speech on the device. Those tests predate segmented playback.
 
+## Engine 23 and watch 0.4.27
+
+A growing reply with adaptive=true may use a lower Opus bitrate based on recent watch download speeds. The Worker selects the rate once per turn. A phone cannot specify the rate directly. Engine 23 accepts only 14, 16 or 18 kbps and defaults to 18. History failures also select 18. The engine reports replyKbps in the timing record under the existing retention rules. Older builds retain the full rate. See [the selection rule and synthetic comparison](../docs/streaming.md).
+
+The authenticated Fast audio probe now exercises 14 kbps, with the same file durations as before. The standard probe uses 18 kbps. Both use generated audio and skip Muse.
+
 ## Engine 22 and watch 0.4.26
 
 The default remains a single continuous Opus file. For the opt-in path the watch requests early delivery over the binary bridge and the phone passes early=true alongside the existing stream, continuous and growing fields. Engine 22 sends at most two file seals. Each carries the cumulative file length and CRC-32 over unpacked Opus records. A new optional eight-byte extension on DATA frames uses flag 8. The original 3456-byte audio payload still fits one ZML fragment. Existing clients never request the extension.
@@ -231,7 +237,7 @@ Run the offline stream tests before deployment. The private `streamTest` probe u
 
 ## Transfer latency in 0.4.17
 
-The watch requests a status check 300 ms into a Muse recording. The phone can reuse a successful check once within 35 seconds for the same link. No audio leaves the watch during the check. The relay authenticates the submitted question as before. The watch starts polling as soon as the question is accepted. The phone keeps at most one result request in flight and queues up to three batches of the same continuous encoding. It combines only batches already available when the watch asks.
+Starting with 0.4.27 the watch requests a status check as soon as Speak recording is confirmed. The phone can reuse a successful check once within 35 seconds for the same link. No audio leaves the watch during the check. The relay authenticates the submitted question as before. The watch starts polling as soon as the question is accepted. The phone keeps at most one result request in flight and queues up to three batches of the same continuous encoding. It combines only batches already available when the watch asks.
 
 On negotiated binary links, compatible Opus records use one byte for their length during transfer. The receiver restores all four bytes. A two-byte original length guards against truncation. Records with larger lengths and uploads above 32 KiB retain the original format. Playback still requires the complete saved file.
 

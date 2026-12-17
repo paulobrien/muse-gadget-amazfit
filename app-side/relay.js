@@ -117,9 +117,7 @@ export async function relay(msg) {
     if (key && !flight) {
       const probe={key,at:Date.now()}
       preflight=probe
-      post('/status',key).then(result=>{
-        if (preflight===probe) probe.ready=result.ready===true
-      }).catch(()=>{})
+      probe.pending=post('/status',key).then(result=>result.ready===true).catch(()=>false)
     }
     return {}
   }
@@ -134,16 +132,26 @@ export async function relay(msg) {
     const probe=preflight
     preflight=null
     const age=probe ? Date.now()-probe.at : -1
-    const warm=msg.size && probe && probe.key===key && probe.ready && age>=0 && age<35000
+    let warm=false
+    if (msg.size && probe && probe.key===key && age>=0 && age<35000) {
+      // A quick Stop may cross the first status response. Give it a
+      // bounded head start, then use the ordinary authenticated check.
+      let timer
+      try {
+        warm=await Promise.race([probe.pending,new Promise(resolve=>{
+          timer=setTimeout(()=>resolve(false),400)
+        })])
+      } finally { clearTimeout(timer) }
+    }
     const check=warm ? {ready:true} : await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id,binary:msg.binary===1, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
+    flight = {id:msg.id,binary:msg.binary===1,adaptive:msg.adaptive===true, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
       queue:[], remote:0, compact:msg.compact===1, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
       early:msg.early===true && msg.binary===1 && msg.growing===true && msg.continuous===true && msg.stream===true,
       growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
-    return flight.binary ? {ready:true,binary:1,...(flight.early ? {early:true} : {}),...(flight.compact ? {compact:1} : {})} : {ready:true}
+    return flight.binary ? {ready:true,binary:1,...(msg.window===2 ? {window:2} : {}),...(flight.early ? {early:true} : {}),...(flight.compact ? {compact:1} : {})} : {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
@@ -185,7 +193,7 @@ export async function relay(msg) {
       }
     }
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio,stream:f.stream,continuous:f.continuous,growing:f.growing,...(f.early ? {early:true} : {})})
+    const result = await post('/turn',key,{audio:f.audio,...(f.adaptive ? {adaptive:true} : {}),stream:f.stream,continuous:f.continuous,growing:f.growing,...(f.early ? {early:true} : {})})
     f.audio = ''
     f.job = result.id
     // Overlap the first result poll with the upload acknowledgement on BLE.

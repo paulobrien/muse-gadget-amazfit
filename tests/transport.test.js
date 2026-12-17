@@ -123,6 +123,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         assert.equal(JSON.parse(body).stream,true)
         assert.equal(JSON.parse(body).continuous,true)
         assert.equal(JSON.parse(body).growing,true)
+        assert.equal(JSON.parse(body).adaptive,true)
         turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
         return {body:'{"id":"job"}'}
@@ -407,7 +408,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     approved = true
     tap('Link phone')
     await waitFor('Muse ready')
+    const beforeRecord=checks
     tap('Speak')
+    // Let the new START-time status check finish while the mic is active.
+    for(let i=0;i<40 && checks===beforeRecord;i++) await new Promise(resolve=>setTimeout(resolve,5))
+    assert.equal(checks,beforeRecord+1)
+    assert.equal(turns,0)
     timer()
     tap('Stop & send')
     timer()

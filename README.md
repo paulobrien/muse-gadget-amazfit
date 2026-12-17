@@ -1,12 +1,16 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.26 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and defaults to downloading the full reply before playback, with no fixed reply duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.27 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and defaults to downloading the full reply before playback, with no fixed reply duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
-## Voice controls in 0.4.26
+## Voice controls in 0.4.27
 
 Tap **Speak** to record and **Stop & send** when you finish. **Cancel** discards the take. The existing 30-second limit still ends and submits a question. **Test mic** records locally for playback. It sends nothing until you select a phone or Muse action. No live recording reads or diagnostic overlays run.
 
 Before asking Muse, the watch looks at activity flags in complete mono SILK or hybrid Opus packets. It keeps at least 360 ms before the first active packet and 480 ms after the last where available. It only removes a quiet edge if doing so saves at least 300 ms. It preserves every pause between active packets and keeps the original file for local playback. If the recording has under 320 ms of flagged activity, an unsupported packet mode or inconsistent framing, the whole recording is used. Quiet speech can be misclassified. The upload is a range of the original bytes with no re-encoding.
+
+The linked phone starts its status check when recording begins. Audio stays on the watch until recording ends. For longer questions, the watch can send a second block while it waits for the first acknowledgement. Both ends must support this. The final block waits for all earlier confirmations.
+
+Reply audio normally uses 18 kbps Opus. Engine 23 can lower this to 16 or 14 kbps after repeated slow downloads. The rate stays fixed for the entire reply, including both files in Fast mode. Earlier apps keep 18 kbps. See [delivery measurements](docs/streaming.md) for thresholds and test conditions.
 
 ## Trying earlier playback
 
@@ -18,7 +22,7 @@ For a hardware comparison try a multi-sentence reply with a recognisable last wo
 
 ## Downloading and playing replies
 
-Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.26 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. With Fast off the watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
+Ask for several sentences with an obvious last word. During **Downloading**, Muse 0.4.27 shows the estimated seconds of audio received and the transfer speed. The relay supplies audio in batches and the watch checks the saved length after each one. With Fast off the watch opens the finished Opus file only once the last batch arrives. Longer replies take longer to start.
 
 **Muse speaking** appears after the player confirms playback. **Play reply** plays the complete local reply from the beginning without contacting Muse. If a reply goes silent, compare the time it goes silent on the first play and on replay. The watch can detect some stalled player events but cannot tell whether its speaker is producing sound.
 
@@ -107,7 +111,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.26.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.27.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 

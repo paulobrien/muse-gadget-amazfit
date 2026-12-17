@@ -10,6 +10,24 @@ from unittest.mock import patch
 import server
 
 class Streaming(unittest.TestCase):
+    def test_rates_on_sealed_files(self):
+        import zlib
+        for rate in (14, 16, 18):
+            parts = []
+            last = server.turn(dict(streamTest=True, early=True, replyKbps=rate), parts.append)
+            raw = b''
+            durations = []
+            for part in parts + [last]:
+                raw += base64.b64decode(part['audio'])
+                if 'seal' in part:
+                    self.assertEqual(part['seal'], dict(bytes=len(raw), crc=zlib.crc32(raw)))
+                    durations.append(len(server.decode(raw)) // 48)
+                    raw = b''
+            self.assertEqual(durations, [4760, 4080])  # 20 ms flush per independent file
+            self.assertFalse(raw)
+        for bad in (0, True, '14', 15, 16.0, 99999):
+            self.assertEqual(server.turn(dict(replyKbps=bad)), {'error':'Invalid reply rate'})
+
     def test_http_chunks_are_individually_decodable_before_end(self):
         resume = threading.Event()
         tone = b'\x40\x20\x00\xe0' * 12000

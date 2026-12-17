@@ -112,7 +112,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 22) {
+          if ((await this.engine({health:true})).version !== 23) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -126,7 +126,7 @@ export class Room extends DurableObject {
               if (!seals++) head=ms
             }
           }
-          accept(await this.engine({stream:true,streamTest:true,early:true},accept))
+          accept(await this.engine({stream:true,streamTest:true,early:true,replyKbps:14},accept))
           return send({closedFiles:seals,headMs:head,totalMs:ms})
         }
         if (options.streamTest===true) {
@@ -275,6 +275,7 @@ export class Room extends DurableObject {
     this.lock = true
     const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
+      adaptive:body.adaptive===true,
       early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
       clips:[], queued:0, next:0}
@@ -428,7 +429,12 @@ export class Room extends DurableObject {
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
-      const result = await this.invoke(current,{audio,inputSpeed,stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {})},job.stream ? onClip : null,job)
+      const rate={}
+      if (job.growing && job.adaptive) {
+        try { rate.replyKbps=this.metrics().replyKbps() }
+        catch (_) { /* engine defaults to full quality without history */ }
+      }
+      const result = await this.invoke(current,{audio,inputSpeed,...rate,stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {})},job.stream ? onClip : null,job)
       if ((count || result.growing) && !result.error) check(result)
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}

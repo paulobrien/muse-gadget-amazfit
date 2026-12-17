@@ -347,6 +347,41 @@ test('only a fully linked status check wakes the container, without waiting or i
   assert.equal(room.warming,null)
 })
 
+test('adaptive Opus requires repeated recent slow downloads and a capable phone',async t=>{
+  const {room,post}=await withSql(t)
+  const db=room.metrics()
+  function sample(down,now=Date.now()) {
+    const n=db.record({result:{audio:true}},{timings:{replyKbps:18}},now)
+    db.attach(n,{down,totalMs:5000,startMs:50},0)
+  }
+  sample(1,Date.now()-86400000)
+  sample(2)
+  assert.equal(db.replyKbps(),18)
+  sample(0)
+  sample(3.4)
+  assert.equal(db.replyKbps(),14)
+  sample(4)
+  assert.equal(db.replyKbps(),16)
+  sample(6)
+  assert.equal(db.replyKbps(),16)
+  sample(5)
+  assert.equal(db.replyKbps(),18)
+  sample(2)
+  sample(3)
+  for (const adaptive of [false,true]) {
+    let rate
+    room.invoke=async(_,args)=>{
+      rate=args.replyKbps
+      return {audio:'abcd',ms:200,growing:true,part:0,timings:{replyKbps:rate||18}}
+    }
+    const job=await post('turn',{adaptive,replyKbps:99,audio:'clip',stream:true,continuous:true,growing:true})
+    await room.job.pending
+    assert.equal(rate,adaptive ? 14 : undefined)
+    assert.equal(db.list().turns[0].replyKbps,rate||18)
+    assert.ok((await post('result',{...job,part:0})).audio)
+  }
+})
+
 async function withSql(t) {
   const {DatabaseSync}=await import('node:sqlite')
   const db=new DatabaseSync(':memory:')

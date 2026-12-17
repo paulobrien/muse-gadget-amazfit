@@ -1,5 +1,17 @@
 # Progressive voice on Zepp OS
 
+## 0.4.27 transport changes
+
+A confirmed Speak recording triggers the phone's authenticated health check immediately. Test mic stays local. The phone reuses a successful check once for the same key within 35 seconds. If the user stops quickly, it waits up to 400 ms for a check already in progress before falling back to the ordinary status request. No Muse call starts during recording.
+
+The watch and phone negotiate a two-request window for binary question uploads. With one shared simulated radio, seven blocks, 180 ms per write and a 70 ms acknowledgement delay, submission took 1400 ms versus 1750 ms in serial mode. With a zero acknowledgement delay both took 1260 ms. The watch tracks contiguous progress and holds back the final block until all previous writes are confirmed. This saves no round trips for one or two blocks. The real Zepp library also transferred a synthetic 128001-byte question across mocked BLE unchanged. Hardware latency still needs measuring.
+
+Engine 23 checks the three latest successful watch reports within the preceding day. Two download readings below 3.5 kB/s choose 14 kbps. Otherwise two below 4.5 kB/s choose 16 kbps. All other cases, including missing history, use 18 kbps. Both halves of a split reply use the same target. An 11.8-second generated speech sample yielded 26,186 compact packet bytes at 18 kbps, 24,066 at 16 and 21,849 at 14, excluding group headers. All decoded to the original duration. Listen for quality on slow links. The new column in the private timing report shows the actual encoder target.
+
+An offline sweep with the same fixture and a temporary encoder override measured 17,745 bytes at 12 kbps, 15,517 at 10 and 12,718 at 8. Each rate decoded to 11.8 seconds. The libopus packet bandwidth was wideband at 12 and 10 kbps and narrowband at 8. This reflects one sample and encoder version. Packet bandwidth alone cannot establish perceived quality. The deployed minimum remains 14 kbps.
+
+For a watch comparison, use similar questions and the same Fast setting on both builds. Compare uploadMs and the first player start, then check for missing words or a long join. Upstream pauses can dominate individual runs. Keep the 90-second idle timeout and 64× input pacing for now.
+
 ## 0.4.26 field test
 
 Default playback waits for the complete reply. Fast mode opts into one optional file change. The phone starts polling as soon as the relay accepts a turn. The relay looks for resumed speech after a quiet window of 320 ms at RMS 60 or lower, in 20 ms PCM frames. A join requires at least 4000 ms of first-file content. The cut leaves 160 ms before resumed speech. The first encoder flushes once and a new encoder handles the rest. The final response still waits for the original SDK settlement and drain checks. The Worker and phone carry an explicit file boundary, byte length and CRC-32. The phone cannot combine batches across that boundary. The watch validates the original bytes after unpacking, checks the written length and starts from the closed first file after receiving at least 1600 ms into a separate tail file. Only COMPLETE may advance the experimental queue. Cancel removes incomplete files, and a completed pair replays from file one.

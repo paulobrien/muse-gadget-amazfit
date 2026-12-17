@@ -365,12 +365,12 @@ def register(device, vm, metrics=None):
     return current.result
 
 
-async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False):
+async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
     if growing and continuous and emit and early:
-        with encoder() as packets, encoder() as second:
+        with encoder(kbps) as packets, encoder(kbps) as second:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second)
     if growing and continuous and emit:
-        with encoder() as packets:
+        with encoder(kbps) as packets:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets)
     return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None)
 
@@ -441,7 +441,7 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False):
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -453,12 +453,12 @@ async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=Fals
 
     control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -496,7 +496,7 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             return {'status': 'ready'}
         metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing, early)
+        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing, early, kbps)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -529,22 +529,25 @@ def failure_code(exc):
 
 
 def turn(payload, emit=None):
+    kbps = payload.get('replyKbps', 18)
+    if type(kbps) is not int or kbps not in (14, 16, 18):
+        return {'error': 'Invalid reply rate'}
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
         if payload.get('early') is True:
-            with encoder() as first, encoder() as tail:
+            with encoder(kbps) as first, encoder(kbps) as tail:
                 clips = EarlyFile(emit, first, tail)
                 pcm = bytearray(b'\x40\x20'*108000 + bytes(19200) + b'\x40\x20'*93600)
                 clips.push(pcm)
                 return clips.take(pcm, len(pcm))
-        with encoder() as packets:
+        with encoder(kbps) as packets:
             clips = GrowingFile(emit, packets)
             pcm = bytearray(48000)
             clips.send_pending(pcm)
             time.sleep(0.5)
             return clips.take(pcm, len(pcm))
     if payload.get('health') is True:
-        return {'version':22}
+        return {'version':23}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
@@ -599,8 +602,10 @@ def turn(payload, emit=None):
             return {'error': 'Invalid input speed'}
         continuous = emit is not None and payload.get('continuous') is True
         growing = continuous and payload.get('growing') is True
+        if pcm is not None and growing:
+            metrics['replyKbps'] = kbps
         early = growing and payload.get('early') is True
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early))
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:
