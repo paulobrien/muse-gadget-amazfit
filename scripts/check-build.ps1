@@ -43,7 +43,8 @@ try {
         if ($config.app.appId -ne $source.app.appId -or
             $config.app.version.name -ne $source.app.version.name -or
             $config.app.version.code -ne $source.app.version.code -or
-            $config.designWidth -ne 466 -or ($config.permissions -join ',') -cne 'device:os.mic' -or
+            $config.designWidth -ne 466 -or ($config.permissions -join ',') -cne 'device:os.mic,data:os.device.info' -or
+            $config.module.'app-side'.path -ne 'app-side/index' -or
             ($config.module.page.pages -join ',') -ne 'page/index') {
             throw 'Unexpected watch configuration.'
         }
@@ -54,7 +55,13 @@ try {
     } finally { $watch.Dispose() }
     $side = [IO.Compression.ZipArchive]::new($package.GetEntry('app-side.zip').Open(), 'Read')
     try {
-        if (($side.Entries.FullName -join ',') -ne 'app.json') { throw 'Unexpected phone-side code.' }
+        $phone = Read-ZeppManifest $side 'app.json'
+        if ($phone.app.appId -ne $config.app.appId -or
+            $phone.app.version.code -ne $config.app.version.code -or
+            $phone.module.'app-side'.path -ne 'app-side/index' -or
+            !$side.GetEntry('app-side.js').Length) { throw 'Missing or mismatched companion.' }
+        if ($side.Entries.FullName -match '\.(opus|wav|mp3)$') { throw 'Unexpected audio in phone bundle.' }
+        "Phone service and watch app verified at version $($phone.app.version.name)."
     } finally { $side.Dispose() }
 } finally { $package.Dispose() }
 

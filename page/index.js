@@ -1,21 +1,28 @@
 import { create, id, codec } from '@zos/media'
-import { statSync, rmSync } from '@zos/fs'
+import { statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
+import { RETURN_FILE } from '../lib/bridge'
+import { BasePage } from '@zeppos/zml/base-page'
 import { buildView } from '../lib/view'
 
-function size() {
+function size(path = FILE) {
   try {
-    const info = statSync({ path: FILE })
+    const info = statSync({ path })
     return info ? info.size : 0
   } catch (_) { return 0 }
 }
 
-function erase() {
+function eraseFile(path) {
   try {
-    if (!statSync({ path: FILE })) return true
-    return rmSync({ path: FILE }) === 0 && !statSync({ path: FILE })
+    if (!statSync({ path })) return true
+    return rmSync({ path }) === 0 && !statSync({ path })
   } catch (_) { return false }
+}
+
+function erase() {
+  const original = eraseFile(FILE)
+  return eraseFile(RETURN_FILE) && original
 }
 
 function awake(active) {
@@ -31,14 +38,20 @@ function awake(active) {
 }
 
 let session
-Page({
+Page(BasePage({
   build() {
-    const render = buildView(() => session.main(), () => session.remove())
+    const render = buildView(() => session.main(), () => session.remove(), () => session.phone())
     session = createSession({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
       opus: codec.OPUS,
       size, erase, awake,
+      request: (data, options) => this.request(data, options),
+      read: (path = FILE) => readFileSync({ path }),
+      writeReturn: data => {
+        if (!eraseFile(RETURN_FILE)) throw Error('Cannot replace previous reply')
+        writeFileSync({ path: RETURN_FILE, data })
+      },
       now: () => Date.now(),
       every: (fn, ms) => setInterval(fn, ms),
       cancel: timer => clearInterval(timer)
@@ -48,4 +61,4 @@ Page({
   onDestroy() {
     if (session) session.close()
   }
-})
+}))

@@ -5,15 +5,16 @@
     "appName": "Muse Mic",
     "appType": "app",
     "version": {
-      "name": "0.1.2",
-      "code": 3
+      "name": "0.2.0",
+      "code": 4
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",
-    "description": "Record and replay one short clip on your watch."
+    "description": "Test recording and playback through your paired phone."
   },
   "permissions": [
-    "device:os.mic"
+    "device:os.mic",
+    "data:os.device.info"
   ],
   "runtime": {
     "apiVersion": {
@@ -29,6 +30,9 @@
           "pages": [
             "page/index"
           ]
+        },
+        "app-side": {
+          "path": "app-side/index"
         }
       },
       "platforms": [

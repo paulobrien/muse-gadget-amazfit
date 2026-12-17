@@ -1,45 +1,53 @@
 # Muse Mic for Amazfit Active 3 Premium
 
-This Zepp OS mini program checks whether the watch can record speech and play it back clearly. It uses one temporary Opus clip. The prototype contains no Muse connection, phone service, analytics, credentials or network calls.
+Version 0.2.0 tests a recording on the watch and a Bluetooth round trip through the Zepp phone app. Use a short, non-sensitive phrase for the first test.
 
-![Illustration of the Record, Stop and Play controls on a round screen](docs/layout.png)
+![Layout illustration of the Phone test, transfer progress and verified playback](docs/layout.png)
 
-*Layout illustration based on the widget definitions. Actual watch fonts and audio behaviour need a hardware test.*
+*Illustration drawn from the widget definitions. The integration test simulates Zepp's Bluetooth transport. The actual watch and phone still need a test together.*
 
-## Try it on the watch
+## Install and test
 
-1. Pair the Active 3 Premium with the Zepp phone app. In **Profile → Settings → About**, tap the Zepp logo seven times to enable [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/).
-2. Use **Scan** in the watch's Developer Mode screen to scan a fresh Zeus preview QR code. Confirm installation and open **Muse Mic** on the watch. See below to generate a QR code.
-3. Disconnect Bluetooth headphones for the speaker test. Set a comfortable media volume. Tap **Record**, wait for **Recording**, say a few words, then tap **Stop**. Look for the elapsed time and a saved size above zero.
-4. Tap **Play**. Check that you hear your own words from the watch and that neither end is clipped. Try **Stop** during playback and replay the same clip.
-5. Tap **Delete**. Make a second recording and let the ten-second limit stop it. Play it back. Finally, leave the app while recording and reopen it. Expect **Record** and no previous clip.
+1. Keep the watch paired, Bluetooth enabled and Zepp open on the phone. Under **Profile → Settings → About**, tap the Zepp logo seven times if [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/) is hidden.
+2. Use Developer Mode's **Scan** option to install the new preview. Launch **Muse Mic** on the watch. Check for **v0.2.0** below Record and allow microphone access if prompted.
+3. Tap **Record**, say a few words and tap **Stop**. **Play local** plays the original without sending audio.
+4. Tap **Phone test**. Keep the app open for the connection and percentage display. The watch automatically plays the returned file at the current media volume. Expect **Reply verified** and a **Play reply** button when playback ends.
+5. Tap **Delete** to remove both copies and start again. Try **Cancel** on a longer clip, then retry. Leaving the page stops active work and attempts cleanup. The next launch checks for leftover files too.
 
-The app never starts capturing automatically. It stores one file at `data://mic-check.opus` in the watch app's private data directory. It tries to delete the clip on page exit and checks for leftovers on next launch. A crash or interrupted write can leave a file until then. Use a non-sensitive test phrase.
+| Message | What to try |
+| --- | --- |
+| Open Zepp | Bring the paired Zepp app to the foreground and retry. If it persists, reopen Muse Mic and check the installed version. |
+| Link lost or Link timed out | Keep the phone nearby, confirm Bluetooth and retry with a shorter clip. |
+| Bad reply or File mismatch | The watch rejected the response. Check the preview version and try again. |
+| Try shorter clip or Save failed | Use two seconds of speech and check watch storage. |
+| Mic denied | Allow microphone access. If an older preview retained its permissions, uninstall Muse Mic and reinstall the new preview. |
+| Cannot decode or Play failed | Check for an active call, then retry playback. For silent playback, check media volume and Bluetooth headphones. |
 
-The app declares only `device:os.mic`. A [Zepp developer report](https://github.com/orgs/zepp-health/discussions/556) notes that creating a recorder without this permission can throw even though the API example omits it. Allow the microphone if prompted. If **Mic denied** persists after updating from an older preview, uninstall Muse Mic and scan the new code again.
+If a test fails, note the message and the last percentage shown. No need to share speech or recorded files.
 
-If you get **Start rejected** or **Mic start error**, close other audio apps and retry. For **Stop failed**, use **Retry stop**. If **Play** runs silently, check media volume and Bluetooth routing. For other failures, note the watch firmware version, displayed message, duration and saved size. There is no need to share the recording.
+## What crosses Bluetooth
 
-## Build from source
+The app uses [Zepp ZML](https://zepp-health.github.io/zml/api) for watch-to-phone requests. The watch first sends a ten-byte probe without audio. Only a successful response triggers reading the original Opus clip. Each subsequent request carries at most 3,072 bytes of audio and a header containing protocol version, direction, transfer ID and sequence. Only one request is outstanding per test.
 
-Tested on Windows with Node.js 24, PowerShell 7 and Zeus CLI 1.9.3. No project dependencies are required. On a fresh development machine, install the CLI and sign in via `zeus login` if prompted.
+The phone side service marks each response and echoes that block from memory. It does not write a file, send audio to a server or contact Muse. The watch checks the response header and every byte, saves the returned bytes as `mic-return.opus`, reads the file back and checks it against `mic-check.opus` before playing it. A failed transfer leaves the original available. Cancelling stops further sends and ignores outstanding replies. It cannot recall a block already sent. Clips are limited to ten seconds and the phone test accepts up to 96 KiB. This tests transport and sequential playback only.
+
+## Development
+
+This project uses Node.js 24, PowerShell 7 and Zeus CLI 1.9.3. Run these commands from the project directory.
 
 ```powershell
 npm install -g @zeppos/zeus-cli@1.9.3
+npm ci --ignore-scripts
 npm test
 npm run build
 npm run check:build
 ```
 
-The tests use simulated media events and a controllable clock. The build creates `dist/Muse-Mic.zab`. The PowerShell check verifies the Zeus checksum, device targets, compiled page, images and absence of phone-side code before extracting `dist/Muse-Mic-0.1.2.zpk`.
+The integration test uses Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-Mic-0.2.0.zpk` from `dist/Muse-Mic.zab`.
 
-To make a **developer preview** run `npm run preview`. This sends a fresh build to Zepp's preview service and displays an installation QR code. Keep it private. The build and preview scripts stage an explicit list of files in a temporary directory because Zeus can bundle source files. Update `scripts/zeus.js` when adding modules or assets.
+For a fresh QR code, sign in using `zeus login` if needed and run `npm run preview`. This uploads a fresh app build and bundled source to Zepp's developer preview service. Keep the QR private. `scripts/zeus.js` explicitly selects the app files and dependency entry points to package. The numeric app ID is a development placeholder.
 
-## Scope and structure
-
-- `app.json` targets the four 466-pixel [Active 3 Premium device variants](https://docs.zepp.com/docs/v2/reference/related-resources/device-list/). The numeric app ID is a development placeholder. Use an assigned Zepp app ID before publishing.
-- `page/index.js` connects the page lifecycle, media, temporary file and display APIs. It leaves the system volume unchanged.
-- `lib/session.js` handles the [recorder](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/Recorder/) and [player](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/) events, waits for a stable file size and handles timeouts.
-- `lib/view.js` draws native watch widgets and the progress ring.
-
-This test exercises recording and playback in sequence. It does not establish simultaneous microphone and speaker access, streaming support or live Muse calling.
+- `lib/session.js` manages capture, transfer, playback and cleanup.
+- `lib/bridge.js` runs the request sequence and verifies the saved reply.
+- `lib/packet.js` defines the binary format shared with `app-side/index.js`.
+- `page/index.js` connects Zepp media, local files and the display to `lib/view.js`.

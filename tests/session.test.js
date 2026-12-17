@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { echo } from '../lib/packet.js'
+import { RETURN_FILE } from '../lib/bridge.js'
 import { createSession, LIMIT, URI } from '../lib/session.js'
 
 function device() {
@@ -294,8 +296,117 @@ test('a permission exception at recorder creation has its own actionable message
   assert.equal(d.file, 0)
 })
 
-test('the watch asks only for microphone access', async () => {
+test('the manifest enables the phone companion and declares only its expected permissions', async () => {
   const { readFileSync } = await import('node:fs')
   const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)))
-  assert.deepEqual(manifest.permissions, ['device:os.mic'])
+  assert.deepEqual(manifest.permissions, ['device:os.mic', 'data:os.device.info'])
+  assert.equal(manifest.targets['active-3-premium'].module['app-side'].path, 'app-side/index')
+})
+
+function pair() {
+  const d = rig()
+  d.ready()
+  d.audio = Uint8Array.from({ length: d.file }, (_, i) => i % 251)
+  d.requests = []
+  d.request = async (data, options) => {
+    assert.equal(options.dataType, 'bin')
+    d.requests.push(data.byteLength)
+    return echo(data)
+  }
+  d.read = path => path === RETURN_FILE ? d.returned : d.audio.buffer
+  d.writeReturn = data => { d.returned = data }
+  d.size = path => path === RETURN_FILE ? (d.returned?.byteLength || 0) : d.file
+  d.erase = () => { d.returned = null; d.file = 0; return true }
+  return d
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+test('phone test sends only on tap and automatically plays just the verified reply', async () => {
+  const d = pair()
+  assert.deepEqual(d.requests, [])
+  d.app.phone()
+  assert.equal(d.state.phase, 'bridge')
+  assert.equal(d.play, undefined)
+  await flush()
+  assert.deepEqual(d.requests, [10, 3082, 2938])
+  assert.notEqual(d.returned, d.audio.buffer)
+  assert.deepEqual(new Uint8Array(d.returned), d.audio)
+  assert.equal(d.state.phase, 'loading')
+  assert.equal(d.play.input.file, 'data://mic-return.opus')
+  d.play.emit('PREPARE', true)
+  assert.equal(d.play.starts, 1)
+  d.play.emit('COMPLETE')
+  assert.equal(d.state.phase, 'ready')
+  assert.equal(d.state.verified, true)
+  d.app.main()
+  assert.equal(d.play.input.file, 'data://mic-return.opus')
+  d.app.main()
+  d.app.remove()
+  assert.equal(d.returned, null)
+  assert.equal(d.file, 0)
+})
+
+test('disconnect, damaged audio and failed writes preserve local playback without false success', async () => {
+  for (const fault of ['disconnect', 'data', 'direction', 'size', 'file', 'write']) {
+    const d = pair()
+    const send = d.request
+    d.request = async (data, opts) => {
+      const reply = await send(data, opts)
+      if (data.byteLength === 10) return reply
+      if (fault === 'disconnect') throw Error('offline')
+      if (fault === 'direction') return data
+      if (fault === 'size') return reply.slice(0, -1)
+      if (fault === 'data') new Uint8Array(reply)[10] ^= 1
+      return reply
+    }
+    if (fault === 'file') d.writeReturn = data => { d.returned = data; new Uint8Array(data)[3] ^= 1 }
+    if (fault === 'write') d.writeReturn = () => { throw Error('full') }
+    d.app.phone()
+    await flush()
+    assert.equal(d.state.phase, 'ready', fault)
+    assert.equal(d.state.verified, false)
+    assert.ok(d.state.error)
+    assert.equal(d.play, undefined)
+    assert.equal(d.active(), false)
+    d.app.main()
+    assert.equal(d.play.input.file, URI)
+  }
+})
+
+test('a stalled, cancelled or closed transfer ignores late replies', async () => {
+  for (const action of ['timeout', 'cancel', 'exit']) {
+    const d = pair()
+    let resume, reads = 0
+    d.read = () => { reads++; return d.audio.buffer }
+    d.request = data => new Promise(resolve => { resume = () => resolve(echo(data)) })
+    d.app.phone()
+    if (action === 'timeout') d.advance(15000)
+    if (action === 'cancel') d.app.main()
+    if (action === 'exit') d.app.close()
+    resume()
+    await flush()
+    assert.equal(reads, 0)
+    assert.equal(d.play, undefined)
+    assert.equal(d.active(), false)
+    assert.equal(d.lit, false)
+    if (action !== 'exit') assert.equal(d.state.phase, 'ready')
+  }
+})
+
+test('in-flight data cannot trigger the next chunk or playback after cancel and retry', async () => {
+  const d = pair()
+  const send = d.request
+  let resume
+  d.request = (data, opts) => data.byteLength === 10 ? send(data, opts)
+    : new Promise(resolve => { resume = () => resolve(echo(data)) })
+  d.app.phone()
+  await flush()
+  d.app.main()
+  d.request = send
+  d.app.phone()
+  resume()
+  await flush()
+  assert.deepEqual(d.requests, [10, 10, 3082, 2938])
+  assert.equal(d.play.input.file, 'data://mic-return.opus')
 })
