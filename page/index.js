@@ -83,6 +83,24 @@ Page(BasePage({
           return new Uint8Array(buffer,0,n)
         } finally { closeSync({fd}) }
       },
+      // No explicit offset. Let Zepp advance this descriptor on each read.
+      // Close it before returning so neither Stop nor Cancel holds a reader.
+      sequentialRecording(limit) {
+        const fd=openSync({path:FILE,flag:O_RDONLY})
+        if (fd==null || fd<0) throw Error('Recording unavailable')
+        try {
+          const buffer=new ArrayBuffer(limit)
+          let offset=0
+          while (offset<limit) {
+            const length=Math.min(4096,limit-offset)
+            const n=readSync({fd,buffer,position:null,offset,length})
+            if (!Number.isInteger(n) || n<0 || n>length) throw Error('Live read failed')
+            offset+=n
+            if (n<length) break
+          }
+          return new Uint8Array(buffer,0,offset)
+        } finally { closeSync({fd}) }
+      },
       readChunk(position,length) {
         const fd=openSync({path:FILE,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')

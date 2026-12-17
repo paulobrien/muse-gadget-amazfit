@@ -186,3 +186,51 @@ test('an ignored seek at the 4 KiB boundary can recover from a verified snapshot
   assert.equal(stats.mode,'File')
   assert.equal(stats.active,4500)
 })
+
+test('TOC 88, 1% stat and one readable packet can recover via either independent reader',()=>{
+  const data=recorded88()
+  for(const local of [true,false]) for(const path of ['Seq','File','frozen']) {
+    let size=0, state, calls=0
+    const stats={}
+    const io={
+      size:()=>{calls++; return Math.min(size,110)},
+      peekRecording:(pos,n)=>data.slice(pos,Math.min(110,size,pos+n)),
+      sequentialRecording:limit=>data.slice(0,Math.min(limit,size,path==='Seq'?size:110)),
+      read:()=>data.slice(0,Math.min(size,path==='File'?size:110))
+    }
+    const scan=activityReader(io,0,stats,local)
+    for(let now=200;now<=9800;now+=200){
+      size=110*Math.max(0,Math.floor((now-480)/60))
+      state=scan(now)
+      if(local && now<2400) assert.equal(calls,0)
+      if(state==='stop') break
+    }
+    assert.equal(stats.visible,110)
+    if(path==='frozen') {
+      assert.notEqual(state,'stop')
+      assert.equal(stats.audio,60)
+    } else {
+      assert.equal(state,'stop',path)
+      assert.equal(stats.mode,path)
+      assert.equal(stats.active,4500)
+    }
+    const report=inspectRecording({read:()=>data},data.length,stats)
+    assert.equal(report.match,true)
+    assert.equal(report.visible,1)
+    if(local) {
+      if (path!=='Seq') assert.equal(report.probes.seq,'1%')
+      if (path!=='File') assert.equal(report.probes.file,'1%')
+    } else assert.equal(report.probes,undefined)
+  }
+})
+
+test('a repeated exact-offset packet is identified after Stop and cannot authorise a send',()=>{
+  const data=recorded88(), stats={}
+  const io={size:()=>110,read:()=>data.slice(0,110),
+    sequentialRecording:()=>data.slice(0,110),peekRecording:()=>data.slice(0,110)}
+  const scan=activityReader(io,0,stats,true)
+  for(let t=200;t<=6400;t+=200) assert.notEqual(scan(t),'stop')
+  const report=inspectRecording({read:()=>data},data.length,stats)
+  assert.equal(report.probes.exact,'diff')
+  assert.equal(stats.audio,60)
+})
