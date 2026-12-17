@@ -2,11 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createContext,SourceTextModule,SyntheticModule} from 'node:vm'
+import {phoneRequest,phoneResponse} from '../lib/audio-wire.js'
 import {startVoice,VOICE_FILE} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
-// Each full Bluetooth response carries 1950 audio bytes (2600 base64 chars).
-async function simulate({durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+// Use the binary adapter when both ends support it and exercise the legacy path too.
+async function simulate({binary=true,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+  let packets=0, payload=0
   let now=0, serial=0, complete=false, stop, error, cancelled=false
   const pending=new Map(), files=new Map(), starts=[], saved=[], fetched=[], playback=[]
   function schedule(fn,ms) {
@@ -48,9 +50,17 @@ async function simulate({durations=[2100,2400,2150,950],latency=700,packet=550,c
     now:()=>now,every:schedule,cancel:clear,read:()=>new Uint8Array(12),
     size:path=>files.get(path),writePart:save,writeVoice:buf=>save(VOICE_FILE,buf),
     request:async msg=>{
+      const wire=msg instanceof ArrayBuffer
+      if (wire) msg=phoneRequest(msg)
+      if (!binary && msg.op==='start') delete msg.binary
       const result=await mod.namespace.relay(msg)
-      if (msg.op==='get' && result.chunk) await delay(packet)
-      return result
+      const response=wire ? phoneResponse(msg,result) : result
+      if (msg.op==='get' && result.chunk) {
+        packets++
+        payload+=wire ? response.byteLength : JSON.stringify(result).length
+        await delay(packet)
+      }
+      return response
     }
   }
   const ready=clip=>playback.push({time:now,ms:clip.ms})
@@ -75,7 +85,7 @@ async function simulate({durations=[2100,2400,2150,950],latency=700,packet=550,c
     if (end) stall+=Math.max(0,time-end)
     end=Math.max(time,end)+ms
   }
-  return {starts,saved,fetched,playback,cancelled,stall}
+  return {packets,payload,starts,saved,fetched,playback,cancelled,stall}
 }
 
 test('the next file is requested before the first crosses Bluetooth, with no simulated underrun',async()=>{
@@ -106,8 +116,20 @@ test('a waiting prefetch retries the same part and cancellation discards the que
 
 test('a slow watch can receive more than 260 seconds of continuous ordered audio',async()=>{
   const durations=[...Array(80).fill(3800),1200]
-  const run=await simulate({durations,packet:620})
+  const run=await simulate({durations,packet:1150})
   assert.deepEqual(run.playback.map(p=>p.ms),durations)
   assert.equal(run.fetched.length,durations.length)
   assert.ok(run.saved.at(-1)>260000)
+})
+
+test('binary and legacy transfer the same simulated answer with fewer round trips in binary mode',async()=>{
+  const options={durations:[...Array(12).fill(1600),800],packet:300,latency:220}
+  const modern=await simulate(options)
+  const legacy=await simulate({...options,binary:false})
+  assert.deepEqual(modern.playback.map(c=>c.ms),options.durations)
+  assert.deepEqual(modern.fetched,legacy.fetched)
+  assert.equal(modern.packets,25)
+  assert.equal(legacy.packets,38)
+  assert.ok(modern.payload<legacy.payload*0.8)
+  assert.equal(modern.stall,0)
 })

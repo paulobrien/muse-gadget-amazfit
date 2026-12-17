@@ -150,6 +150,12 @@ The watch stops capture after 30 seconds. The Worker permits up to 288 KiB of co
 
 The Worker includes relayMs with each successful result. For a single file the watch displays this alongside the total elapsed time after playback. This makes each reading independent of the lifetime of the Worker object.
 
+## Binary Bluetooth audio in 0.4.15
+
+The watch asks for `binary: 1` during the JSON start request. Only a matching confirmation enables binary audio for the turn. The phone handles the existing Base64 relay interface and prefetches the next batch. The Cloudflare Worker and engine 17 are unchanged. The watch never sends a second copy of a question to retry with a different transport.
+
+The 32-byte header and up to 3456 audio bytes fit within ZML 0.0.50's 3518-byte fragment. Frames carry the turn ID, byte offset and batch number. The phone verifies the final upload length. The watch checks reply order, offsets and size before saving. Run `npm test` for legacy and binary prefetch comparisons, packet corruption tests and simulated end-to-end transfer. A simulated 20-second reply with 53,000 audio bytes took 25 data responses in binary mode and 38 in legacy mode. Actual Bluetooth throughput and speaker output require hardware testing.
+
 ## Buffered recovery in 0.4.14
 
 This watch update uses the same engine 17 protocol. Playback starts at four batches (6.4 seconds of audio) or at the end of a shorter answer. The progress ring accumulates audio across batches. If the decoder stops at the file length it saw at open, recovery copies only unplayed whole batches to a temporary file and plays it after another four batches or at the end of the reply. The watch limits each copy to about 48 KiB or one larger batch. It reuses the temporary file after playback and retains the full original for local replay. If a file lock interrupts playback, recovery rounds down to the last played batch boundary and may repeat part of a batch. A restart can still introduce a pause. No new relay deployment is required.

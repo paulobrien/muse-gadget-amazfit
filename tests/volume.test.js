@@ -11,7 +11,7 @@ function setup() {
     addEventListener(id, cb) { events[id]=cb },
     getVolume() { return level },
     setVolume(value) { level=value; writes++; return true },
-    setSource() {}, prepare() { events[1](true) }, start() {}, stop() {}
+    setSource() {}, prepare() { events[1](true) }, start() { events[2](true) }, stop() {}
   }
   const mic = {
     event:{START:6,STOP:7}, addEventListener(id,cb) { events[id]=cb },

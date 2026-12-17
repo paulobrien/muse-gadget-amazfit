@@ -190,7 +190,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         return length
       },
       readSync({fd,buffer,position,length}) {
-        assert.ok(length>0 && length<=1950)
+        assert.ok(length>0 && length<=3456)
         new Uint8Array(buffer).set(new Uint8Array(fd,position,length))
         return length
       },
@@ -258,7 +258,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
           prepare() { callbacks.emit('prepare', true) },
           start() {
             if (id === 1) { captures++; callbacks.emit('start', true) }
-            else { plays++; callbacks.emit('complete'); events.emit('played') }
+            else { plays++; callbacks.emit('play',true); callbacks.emit('complete'); events.emit('played') }
           },
           stop() {
             if (id === 1) files.set('mic-check.opus', recording.buffer)
@@ -389,8 +389,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse reply')
     assert.deepEqual(uploaded,Buffer.from(audio))
     assert.equal(polls,2)
-    assert.ok(shown().includes('Up 18.0   Down 18.0 kB/s'), shown().join(', '))
-    assert.ok(shown().includes('5.7s total   Relay 3.5s'), shown().join(', '))
+    assert.ok(shown().includes('Up 24.0   Down 24.0 kB/s'), shown().join(', '))
+    assert.ok(shown().includes('5.5s total   Relay 3.5s'), shown().join(', '))
     assert.equal(played,'data://muse-reply.opus')
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),sample)
     const before={plays,players,sends}
@@ -419,7 +419,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse reply')
     assert.equal(turns,2)
     assert.deepEqual(uploaded,Buffer.from(recording))
-    assert.equal(opened,Math.ceil(recording.length/1950))
+    assert.equal(opened,Math.ceil(recording.length/3456))
     assert.equal(closed,opened)
     assert.equal(recorders,1)
     assert.equal(players,1)

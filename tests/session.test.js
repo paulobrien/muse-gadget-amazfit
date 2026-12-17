@@ -7,7 +7,7 @@ import { createSession, LIMIT, URI } from '../lib/session.js'
 
 function device() {
   const media = {
-    event: { START: 1, STOP: 2, PREPARE: 3, PLAY: 4, COMPLETE: 5, PAUSE: 6 },
+    event: { START: 1, STOP: 2, PREPARE: 3, PLAY: 4, COMPLETE: 5, PAUSE: 6, PROGRESS: 7 },
     state: { IDLE: 0, RECORDING: 1 }, source: { FILE: 7 },
     listeners: {}, starts: 0, stops: 0, status: 0,
     addEventListener(code, fn) { this.listeners[code] = fn },
@@ -16,7 +16,10 @@ function device() {
     setFormat(codec, options) { this.format = { codec, ...options } },
     setSource(source, options) { this.input = { source, ...options } },
     prepare() { this.prepared = true },
-    start() { this.starts++ },
+    start() {
+      this.starts++
+      if (!this.silent && this.event && this.listeners[this.event.PLAY]) this.emit('PLAY',true)
+    },
     stop() { this.stops++ }
   }
   return media
@@ -580,7 +583,7 @@ test('reply parts arrive during playback, and cancellation suppresses every late
 })
 
 test('growing audio fills a cumulative buffer and recovers at packet boundaries without seeking',async()=>{
-  for (const mode of ['through','early','snapshot','cancel','locked','short write','cancel recovery','large']) {
+  for (const mode of ['through','early','snapshot','cancel','locked','short write','cancel recovery','large','stall','no start','second stall']) {
     const d=pair(),saved=[],tails=[],files=new Map()
     let gets=0,release,cancels=0,locked=mode==='locked'
     const every=d.every,stop=d.cancel
@@ -630,7 +633,22 @@ test('growing audio fills a cumulative buffer and recovers at packet boundaries 
     assert.equal(d.state.phase,'loading')
     assert.equal(d.play.input.file,'data://muse-reply.opus')
     assert.equal(saved.length,size*4)
+    d.play.silent=mode==='no start'
     d.play.emit('PREPARE',true)
+    if (mode==='no start') {
+      assert.equal(d.state.phase,'loading')
+      d.advance(4000)
+      assert.equal(d.state.phase,'loading')
+      d.play.silent=false
+      d.play.emit('PREPARE',true)
+    }
+    if (mode==='stall' || mode==='second stall') {
+      d.advance(3300)
+      d.play.emit('PROGRESS')
+      d.advance(2800)
+      assert.equal(d.state.phase,'voice')
+      assert.equal(d.state.stage,'Buffering')
+    }
     if (mode==='cancel') d.app.main()
     if (mode==='early' || mode==='cancel recovery') {
       d.advance(6400)
@@ -649,14 +667,28 @@ test('growing audio fills a cumulative buffer and recovers at packet boundaries 
       d.app.close()
       continue
     }
-    if (mode==='early' || mode==='locked') {
+    if (['early','locked','stall','second stall'].includes(mode)) {
       assert.equal(d.state.phase,'loading')
       assert.equal(d.play.input.file,'data://muse-voice-0.opus')
       d.play.emit('PREPARE',true)
     }
+    if (mode==='second stall') {
+      d.advance(1000)
+      d.play.emit('PROGRESS')
+      d.advance(2800)
+      assert.equal(d.state.stage,'Saving reply')
+    }
     release()
     await flush()
     assert.equal(saved.length,10*size)
+    if (mode==='second stall') {
+      assert.equal(d.state.phase,'ready')
+      assert.equal(d.state.error,'Use Play reply')
+      d.app.main()
+      assert.equal(d.play.input.file,'data://muse-reply.opus')
+      d.app.close()
+      continue
+    }
     assert.equal(d.state.phase,'playing')
     d.advance(mode==='through'?15200:5600)
     d.play.emit('COMPLETE')
@@ -666,7 +698,7 @@ test('growing audio fills a cumulative buffer and recovers at packet boundaries 
     }
     assert.equal(d.state.phase,'ready')
     if (mode==='through') assert.equal(tails.length,0)
-    else assert.deepEqual(Buffer.concat(tails),Buffer.from(saved.slice(mode==='locked'?0:4*size)))
+    else assert.deepEqual(Buffer.concat(tails),Buffer.from(saved.slice(mode==='locked'||mode==='no start'?0:mode==='stall'?2*size:4*size)))
     const plays=d.play.starts
     d.app.main()
     d.play.emit('PREPARE',true)

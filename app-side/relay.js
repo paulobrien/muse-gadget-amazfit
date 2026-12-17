@@ -48,10 +48,10 @@ export async function relay(msg) {
     const check = await post('/status',key)
     if (!check.ready || !msg.size) return {code:check.code,error:check.error,ready:check.ready}
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
-    flight = {id:msg.id, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
+    flight = {id:msg.id,binary:msg.binary===1, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
       growing:msg.stream===true && msg.continuous===true && msg.growing===true}
     renew()
-    return {ready:true}
+    return flight.binary ? {ready:true,binary:1} : {ready:true}
   }
   const f = flight
   if (!f || f.id !== msg.id || !key) return {error:'Try again'}
@@ -60,8 +60,13 @@ export async function relay(msg) {
     if (f.job && f.stream) post('/result',key,{id:f.job,cancel:true}).catch(()=>{})
     return {}
   }
+  if (f.binary!==(msg.binary===1)) return {error:'Link lost'}
   if (f.continuous) renew()
-  if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= 2800) {
+  if (msg.op === 'put' && !f.job && f.audio.length === msg.at && msg.chunk.length <= (f.binary ? msg.limit : 2800)) {
+    if (f.binary && msg.rawLength!==Math.min(msg.limit*3/4,f.size-msg.at*3/4)) {
+      clear()
+      return {error:'Clip size'}
+    }
     f.audio += msg.chunk
     if (f.audio.length > f.encoded) { clear(); return {error:'Clip size'} }
     if (f.audio.length !== f.encoded) return {next:f.audio.length}
@@ -72,6 +77,7 @@ export async function relay(msg) {
     return f.job ? {waiting:true, waitMs:Date.now()-start} : {error:result.error || 'Link phone'}
   }
   if (msg.op === 'get' && f.job && f.offset === msg.at) {
+    if (f.binary && msg.part!==f.part) return {error:'Reply order'}
     let waitMs = 0
     if (!f.audio) {
       const start = Date.now()
@@ -87,6 +93,10 @@ export async function relay(msg) {
       if ((f.joined && !f.growing) || f.joined!==(result.growing===true)) return {error:'Reply order'}
       f.more=result.more===true
       f.audio = result.audio
+      if (f.binary) {
+        const padding=f.audio.endsWith('==') ? 2 : f.audio.endsWith('=') ? 1 : 0
+        f.rawSize=f.audio.length/4*3-padding
+      }
       f.ms = result.ms
       f.relayMs = result.relayMs
       // Keep one clip ahead while the current one crosses Bluetooth. The
@@ -96,9 +106,10 @@ export async function relay(msg) {
           .catch(()=>({error:'Phone offline'}))
       }
     }
-    const chunk = f.audio.slice(f.offset,f.offset+2600)
+    const chunk = f.audio.slice(f.offset,f.offset+(f.binary ? msg.limit : 2600))
     f.offset += chunk.length
     const response={chunk,total:f.audio.length,ms:f.ms,relayMs:f.relayMs,at:msg.at,waitMs,part:f.part,more:f.more,...(f.joined ? {growing:true} : {})}
+    if (f.binary) response.rawSize=f.rawSize
     if (f.offset === f.audio.length && f === flight) {
       if (!f.more) clear()
       else { f.audio=''; f.offset=0; f.part++ }

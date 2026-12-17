@@ -1,12 +1,14 @@
 # Muse for Amazfit Active 3 Premium
 
-Muse 0.4.14 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and streams replies without a fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+Muse 0.4.15 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and streams replies without a fixed duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
 
 ## Experimental reply streaming
 
-Ask for a few sentences with an obvious last word. Muse 0.4.14 starts when 6.4 seconds of audio have arrived, or as soon as a shorter reply is complete. The **Buffering** ring tracks progress toward that target across Bluetooth batches. It does not predict the length of the full reply. The watch appends packets to a single Opus file as playback proceeds.
+Ask for a few sentences with an obvious last word. Muse 0.4.15 starts when 6.4 seconds of audio have arrived, or as soon as a shorter reply is complete. The **Buffering** ring tracks progress toward that target across Bluetooth batches. It does not predict the length of the full reply. The watch appends packets to a single Opus file as playback proceeds.
 
 If the [Zepp player](https://docs.zepp.com/docs/reference/device-app-api/newAPI/media/) stops at the initial file length, the watch automatically plays the remaining packets in buffered sections. There may be a pause at a changeover or a small repeat if the player locks the file. **Play reply** uses the complete file from the beginning without contacting Muse. Compare it with first playback if you hear a gap. **Stop** during download abandons the remaining audio. **Done** removes local audio. Watch storage, stalled transfers, a full relay queue or an upstream disconnect can still end a reply.
+
+The watch waits for playback confirmation before showing **Muse speaking**. If the player reports progress and then stops updating for 2.8 seconds, the app tries to recover once from the last known batch boundary. **Saving reply** means the app is keeping the download for manual replay. Player events cannot confirm that the speaker is producing sound. For a listening test, compare a long answer with **Play reply**, and note both transfer rates and any gap.
 
 Internet requests use the Zepp phone Side Service. Zepp documents [Bluetooth communication between the watch and phone](https://docs.zepp.com/docs/guides/architecture/arc/). Keep the phone nearby and online even if the watch has Wi-Fi.
 
@@ -69,7 +71,7 @@ Before wider use, verify on hardware that Zepp can convert the 672 × 896 sheet,
 
 ## What crosses Bluetooth
 
-The watch uses [Zepp ZML](https://zepp-health.github.io/zml/api). The diagnostic echo uses binary chunks of up to 3072 bytes. For Muse, the side service checks authorisation first, receives blocks of up to 1950 bytes encoded in base64, submits the clip over HTTPS, polls for the answer and returns it in chunks. Voice questions can be up to 288 KiB. For recordings above 96 KiB the watch uses [positioned file reads](https://docs.zepp.com/docs/reference/device-app-api/newAPI/fs/readSync/) to bound memory consumption. Replies and the optional diagnostic echo remain limited to 96 KiB. The phone stores only its revocable bearer in Zepp settings. Treat the paired phone as trusted.
+The watch uses [Zepp ZML](https://zepp-health.github.io/zml/api). The diagnostic echo uses binary chunks of up to 3072 bytes. Muse 0.4.15 negotiates binary transfers before sending audio. Uploads and replies carry up to 3456 raw Opus bytes per message, plus a 32-byte header. The phone converts to and from Base64 for the existing HTTPS relay. Older clients continue using 1950-byte Base64 chunks. A failed transfer never resubmits the question automatically. Voice questions can be up to 288 KiB. For recordings above 96 KiB the watch uses [positioned file reads](https://docs.zepp.com/docs/reference/device-app-api/newAPI/fs/readSync/) to bound memory consumption. Each reply batch and the optional diagnostic echo are limited to 96 KiB. There is no fixed duration cap on streamed replies. The phone stores only its revocable bearer in Zepp settings. Treat the paired phone as trusted.
 
 The [relay](voice/README.md) holds one Muse pairing encrypted at rest. Cloudflare processes audio in memory. The relay writes no audio or transcripts to durable storage. The watch stores the question and any reply until cleanup. Muse processes the recording under its own policies. Keep the preview QR private.
 
@@ -87,7 +89,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.14.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.4.15.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 
@@ -102,6 +104,6 @@ For a fresh QR code, sign in using `zeus login` if needed and run `npm run previ
 
 - `lib/session.js` manages capture, transfer, playback and cleanup.
 - `lib/bridge.js` runs the request sequence and verifies the saved reply.
-- `lib/packet.js` defines the binary format shared with `app-side/index.js`.
+- `lib/packet.js` defines diagnostic echo packets. `lib/audio-wire.js` defines the binary voice messages shared with the phone.
 - `page/index.js` connects Zepp media, local files and the display to `lib/view.js`.
 - `lib/voice.js` and `app-side/relay.js` transfer questions and replies.

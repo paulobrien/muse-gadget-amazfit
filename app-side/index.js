@@ -1,5 +1,6 @@
 import { relay } from './relay.js'
 import { BaseSideService } from '@zeppos/zml/base-side'
+import { phoneRequest, phoneResponse } from '../lib/audio-wire.js'
 import { echo } from '../lib/packet'
 
 AppSideService(BaseSideService({
@@ -9,7 +10,12 @@ AppSideService(BaseSideService({
       return
     }
     const response = echo(data)
-    if (!response) return reply({ message: 'Invalid Muse packet' })
-    reply(null, response, { dataType: 'bin' })
+    if (response) return reply(null,response,{dataType:'bin'})
+    let msg
+    try { msg=phoneRequest(data) }
+    catch (_) { return reply({message:'Invalid Muse packet'}) }
+    relay(msg).then(result=>phoneResponse(msg,result))
+      .catch(()=>phoneResponse(msg,{error:'Phone offline'}))
+      .then(packet=>reply(null,packet,{dataType:'bin'}))
   }
 }))
