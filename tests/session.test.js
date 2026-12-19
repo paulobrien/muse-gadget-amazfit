@@ -25,49 +25,46 @@ function device() {
   return media
 }
 
-test('prepare only on confirmed Speak and keep Test mic offline',()=>{
-  for (const local of [false,true]) {
-    const d=rig()
-    let n=0
-    d.preflight=()=>{n++}
-    if (local) d.app.testMic()
-    else d.app.main()
-    assert.equal(n,0)
-    d.rec.emit('START',true)
-    assert.equal(n,local ? 0 : 1)
-    d.advance(600)
-    assert.equal(n,local ? 0 : 1)
-  }
+test('prepare once only on confirmed Speak',()=>{
+  const d=rig()
+  let n=0
+  d.preflight=()=>{n++}
+  d.app.main()
+  assert.equal(n,0)
+  d.rec.emit('START',true)
+  assert.equal(n,1)
+  d.advance(600)
+  assert.equal(n,1)
 })
 
-test('Fast defaults on, preserves either choice and flags unavailable storage',()=>{
+test('Chat defaults off, preserves either choice and flags unavailable storage',()=>{
   let value, fail=false, current
   const io={erase:()=>true,awake(){},now:()=>0,
-    readFast(){if(fail)throw Error('read');return value},
-    saveFast(enabled){if(fail)throw Error('write');value=enabled;return true}}
+    readChat(){if(fail)throw Error('read');return value},
+    saveChat(enabled){if(fail)throw Error('write');value=enabled;return true}}
   function reopen(){
     const app=createSession(io,s=>{current=s})
     app.open()
     return app
   }
   let app=reopen()
-  assert.equal(current.fast,true)
-  app.toggleFast()
-  assert.equal(value,false)
+  assert.equal(current.chat,false)
+  app.toggleChat()
+  assert.equal(value,true)
   app.close()
   app=reopen()
-  assert.equal(current.fast,false)
-  app.toggleFast()
-  assert.equal(value,true)
+  assert.equal(current.chat,true)
+  app.toggleChat()
+  assert.equal(value,false)
   app.close()
   fail=true
   app=reopen()
-  assert.equal(current.fast,true)
-  app.toggleFast()
-  assert.equal(current.fast,false)
+  assert.equal(current.chat,false)
+  app.toggleChat()
+  assert.equal(current.chat,true)
   assert.equal(current.error,'Setting not saved')
   fail=false
-  app.toggleFast()
+  app.toggleChat()
   assert.equal(current.error,'')
   app.close()
 })
@@ -88,7 +85,7 @@ function rig() {
       for (let t = 0; t < amount; t += 100) { ms += 100; if (interval) interval() }
     },
     active: () => !!interval,
-    start() { d.app.testMic(); d.rec.emit('START', true) },
+    start() { d.app.main(); d.rec.emit('START', true) },
     ready() {
       d.start()
       d.advance(1800)
@@ -300,7 +297,7 @@ test('a failed stop keeps the original handle for retry instead of opening a sec
 test('simple recorder without status or events relies on a non-empty, stable file', () => {
   const d = rig()
   d.recorder = () => (d.rec = { ...device(), event: undefined, state: undefined })
-  d.app.testMic()
+  d.app.main()
   assert.equal(d.state.phase, 'recording')
   d.advance(700)
   d.app.main()
@@ -315,7 +312,7 @@ test('simple recorder without status or events relies on a non-empty, stable fil
 test('when event registration fails the recorder status still confirms capture', () => {
   const d = rig()
   d.recorder = () => (d.rec = { ...device(), addEventListener() { throw Error() } })
-  d.app.testMic()
+  d.app.main()
   assert.equal(d.state.phase, 'arming')
   d.rec.status = 1
   d.advance(100)
@@ -353,7 +350,8 @@ test('a permission exception at recorder creation has its own actionable message
 test('the manifest enables the phone companion and declares only its expected permissions', async () => {
   const { readFileSync } = await import('node:fs')
   const manifest = JSON.parse(readFileSync(new URL('../app.json', import.meta.url)))
-  assert.deepEqual(manifest.permissions, ['device:os.mic', 'data:os.device.info'])
+  assert.deepEqual(manifest.permissions, ['device:os.mic', 'data:os.device.info','device:os.alarm'])
+  assert.deepEqual(manifest.targets['active-3-premium'].module['app-service'].services,['app-service/hourly'])
   assert.equal(manifest.targets['active-3-premium'].module['app-side'].path, 'app-side/index')
 })
 
@@ -669,7 +667,7 @@ test('only completed downloads can play, including long answers and legacy multi
       d.play.emit('COMPLETE')
     }
     assert.equal(d.state.phase,'ready')
-    if (mode==='stall' || mode==='no start') assert.equal(d.state.error,'Use Play reply')
+    if (mode==='stall' || mode==='no start') assert.equal(d.state.error,'Use Replay')
     assert.equal(d.play.starts,1)
     if (mode==='missing') saved.pop()
     d.app.main()
@@ -693,7 +691,7 @@ test('early playback defaults on, plays the tail once and never promotes a broke
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
   for(const mode of ['fast','wait','cancel','bad first','bad ending','missing','stop','timeout']) {
     const d=rig(), files=new Map(), telemetry=[]
-    assert.equal(d.state.fast,true)
+    assert.equal(d.state.chat,false)
     d.ready()
     let release, aborts=0
     d.read=()=>new ArrayBuffer(d.file)
@@ -759,6 +757,78 @@ test('early playback defaults on, plays the tail once and never promotes a broke
     player.emit('PREPARE',true)
     player.emit('COMPLETE')
     assert.equal(player.input.file,'data://'+partFile(0))
+    d.app.close()
+  }
+})
+
+test('short search responses play before results, queue in order and replay once even with no follow-up',async()=>{
+  const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
+  const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
+  for (const mode of ['waiting','queued','finished','finishBeforeComplete']) {
+    const d=rig(), files=new Map(), telemetry=[]
+    d.ready()
+    let release, pulses=0
+    d.prompt=()=>pulses++
+    d.read=()=>new ArrayBuffer(d.file)
+    d.writeVoice=data=>files.set(VOICE_FILE,data.byteLength)
+    d.writePart=(file,data)=>files.set(file,data.byteLength)
+    d.appendVoice=()=>assert.fail('one batch per response')
+    d.eraseReply=()=>files.clear()
+    d.size=path=>path ? files.get(path) : d.file
+    d.reportTiming=fields=>telemetry.push(fields)
+    const only=mode.startsWith('finish')
+    d.request=async data=>{
+      if(data.op==='start') { assert.equal(data.multi,true);return {ready:true,early:true,multi:true,binary:1} }
+      const m=phoneRequest(data)
+      if(m.op==='put') return phoneResponse(m,m.at ? {waiting:true} : {next:m.chunk.length})
+      const part=m.part,raw=Buffer.alloc(30,part+1)
+      if(part) await new Promise(resolve=>{release=resolve})
+      if(only && part===1) return phoneResponse(m,{finished:true,relayMs:3400,followUp:true})
+      return phoneResponse(m,{at:0,part,ms:800,more:part!==2,growing:true,followUp:true,
+        rawSize:raw.length,chunk:raw.toString('base64'),seal:{bytes:raw.length,crc:checksum(0,raw),response:part!==2}})
+    }
+    d.app.muse()
+    await flush()
+    assert.equal(d.state.phase,'loading')
+    const player=d.play
+    function start(file) {
+      assert.equal(player.input.file,'data://'+file)
+      player.emit('PREPARE',true)
+      assert.equal(d.state.phase,'playing')
+    }
+    start(VOICE_FILE)
+    assert.equal(pulses,0)
+    if(mode==='waiting'||mode==='finished') {
+      player.emit('COMPLETE')
+      assert.equal(d.state.stage,'Muse working')
+    }
+    release()
+    await flush()
+    if(mode==='queued'||mode==='finishBeforeComplete') {
+      assert.equal(player.starts,1)
+      player.emit('COMPLETE')
+    }
+    if(!only) {
+      start(partFile(0))
+      release()
+      await flush()
+      player.emit('COMPLETE')
+      start(partFile(1))
+      assert.equal(pulses,0)
+      player.emit('COMPLETE')
+    }
+    assert.equal(d.state.phase,'ready')
+    assert.equal(telemetry.length,1)
+    d.app.main()
+    for(const file of (only?[VOICE_FILE]:[VOICE_FILE,partFile(0),partFile(1)])) {
+      start(file)
+      player.emit('COMPLETE')
+    }
+    assert.equal(d.state.phase,'ready')
+    assert.equal(player.starts,only?2:6)
+    assert.equal(pulses,1)
+    assert.equal(d.state.yourTurn,true)
+    assert.equal(telemetry.length,1)
     d.app.close()
   }
 })

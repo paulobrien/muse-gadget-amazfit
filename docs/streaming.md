@@ -1,5 +1,19 @@
 # Progressive voice on Zepp OS
 
+## 0.4.31 with engine 26
+
+The watch still starts playback only from a complete, verified file. The relay can transfer the opening packets earlier because the first quiet join cannot occur before 4 seconds. In Fast mode, engine 26 sends the first 3.2 seconds of the first response in 800 ms batches with one 20 ms packet held back. The original 1.6 second batches needed 400 ms of quiet detection lookahead. The new schedule rejoins the previous one at 3.2 seconds, or switches back immediately on a response boundary.
+
+Run `node --experimental-vm-modules --test tests/prefetch.test.js` for a simulated watch and phone comparison. Generated 10 kbps packets use 40 ms input steps, 65 ms fixed transfer overhead and a 350 ms response guard. The three opening durations were 3.00–3.40 seconds, with effective download rates of 3.91–5.12 kB/s. Estimates below are relative to engine 25. They exclude hardware player startup and do not predict time saved on every call.
+
+| Opening batch | Mean first write gain | Mean playback handoff gain | Extra binary reads per example |
+| --- | ---: | ---: | ---: |
+| 400 ms | 1975 ms | 467 ms | 6–7 |
+| 640 ms | 1652 ms | 414 ms | 3–4 |
+| 800 ms | 1437 ms | 379 ms | 2–3 |
+
+800 ms keeps the extra phone polls and Bluetooth reads limited. An earlier write can have little effect on playback when Muse is still speaking. A short response that finishes just after a batch can incur extra transfer overhead. The offline engine tests compare concatenated Opus bytes, file boundaries and CRCs against the prior schedule.
+
 ## 0.4.30 playback preference
 
 Fast starts on unless the watch has a saved off preference. The watch verifies the one-byte muse-fast.bin file after each change. Audio cleanup leaves it alone. Test both settings by closing and reopening the page, then check the bright button and the mode of the next phone request. A Fast request can still return a single file when there is no qualifying pause.

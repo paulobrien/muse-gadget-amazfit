@@ -5,8 +5,8 @@
     "appName": "Muse",
     "appType": "app",
     "version": {
-      "name": "0.4.30",
-      "code": 37
+      "name": "0.5.12",
+      "code": 52
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",
@@ -14,7 +14,8 @@
   },
   "permissions": [
     "device:os.mic",
-    "data:os.device.info"
+    "data:os.device.info",
+    "device:os.alarm"
   ],
   "runtime": {
     "apiVersion": {
@@ -30,6 +31,9 @@
           "pages": [
             "page/index"
           ]
+        },
+        "app-service": {
+          "services": ["app-service/hourly"]
         },
         "app-side": {
           "path": "app-side/index"

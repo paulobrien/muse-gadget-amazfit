@@ -8,13 +8,13 @@ import {startVoice,VOICE_FILE,checksum,partFile} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
-async function simulate({statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+async function simulate({profile=null,response=false,finished=false,statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
   const downloaded=[],opened=[]
   let statusChecks=0, turns=0, packedUp=false, packedDown=false
   function audio(ms,seed) {
     if (!framed) return Buffer.alloc(Math.round(ms*2.65),seed)
     return Buffer.concat(Array.from({length:ms/20},(_,i)=>{
-      const size=44+(i%3)
+      const size=profile ? 25 : 44+(i%3)
       const frame=Buffer.alloc(8+size,(seed+i)%256)
       frame.writeUInt32BE(size)
       return frame
@@ -39,6 +39,8 @@ async function simulate({statusDelay=0,early=false,binary=true,framed=false,pref
       if (url.endsWith('/turn')) {
         assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
         assert.equal(!!JSON.parse(body).early,early)
+        if(response) assert.equal(JSON.parse(body).multi,true)
+        if(profile) profile.origin=now
         turns++
         return {body:{id:'fixture'}}
       }
@@ -46,10 +48,25 @@ async function simulate({statusDelay=0,early=false,binary=true,framed=false,pref
       if (abort) { cancelled=true; return {body:{cancelled:true}} }
       fetched.push(part)
       starts.push(now)
-      await delay(latency)
+      await delay(profile ? Math.max(0,profile.origin+profile.times[part]-now) : latency)
       if (part===1 && waiting) { waiting=false;return {body:{waiting:true}} }
       const ms=durations[part]
       let seal
+      if (profile) {
+        const more=part<durations.length-1
+        if (part===durations.length-2 || !more) {
+          const all=Buffer.concat(durations.map((ms,i)=>audio(ms,i+1)).slice(more?0:part,part+1))
+          seal={bytes:all.length,crc:checksum(0,all),response:more}
+        }
+        return {body:{ms,part,more,seal,growing:true,audio:audio(ms,part+1).toString('base64')}}
+      }
+      if (response) {
+        if (part===durations.length && finished) return {body:{finished:true,part,growing:true,relayMs:8000}}
+        const raw=audio(ms,part+1)
+        const more=finished || part+1<durations.length
+        return {body:{ms,part,more,growing:true,audio:raw.toString('base64'),
+          seal:{bytes:raw.length,crc:checksum(0,raw),response:more}}}
+      }
       if (early && (part===2 || part===durations.length-1)) {
         const all=Buffer.concat(durations.map((ms,i)=>audio(ms,i+1)).slice(part===2?0:3,part+1))
         seal={bytes:all.length,crc:checksum(0,all)}
@@ -99,7 +116,7 @@ async function simulate({statusDelay=0,early=false,binary=true,framed=false,pref
       if (msg.op==='get' && result.chunk) {
         packets++
         payload+=wire ? response.byteLength : JSON.stringify(result).length
-        await delay(packet)
+        await delay(profile ? profile.overhead+Math.min(wireLib.AUDIO_BYTES,result.rawSize-msg.at/4*3)/profile.rate : packet)
       }
       return response
     }
@@ -125,9 +142,14 @@ async function simulate({statusDelay=0,early=false,binary=true,framed=false,pref
   if (!cancel) {
     assert.deepEqual(Buffer.concat(downloaded),Buffer.concat(durations.map((ms,i)=>audio(ms,i+1))))
     assert.equal(playback.length,1)
-    assert.equal(playback[0].time,saved.at(-1))
+    if(!finished) assert.equal(playback[0].time,saved.at(-1))
     assert.equal(playback[0].ms,durations.reduce((a,b)=>a+b,0))
-    if (early) {
+    if (profile) {
+      assert.equal(files.get(VOICE_FILE),durations.slice(0,-1).reduce((a,b)=>a+audio(b,1).length,0))
+      assert.equal(files.get(partFile(0)),audio(durations.at(-1),1).length)
+    } else if (response) {
+      durations.forEach((ms,i)=>assert.equal(files.get(i?partFile(i-1):VOICE_FILE),audio(ms,i+1).length))
+    } else if (early) {
       assert.equal(files.get(VOICE_FILE),durations.slice(0,3).reduce((a,b)=>a+audio(b,1).length,0))
       assert.equal(files.get(partFile(0)),durations.slice(3).reduce((a,b)=>a+audio(b,1).length,0))
     } else assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+audio(b,1).length,0))
@@ -213,4 +235,55 @@ test('Fast mode verifies the closed first file, keeps a reserve and downloads in
   console.log('Simulated 12s reply. First file ready',run.opened[0].at,'ms. Both ready',run.playback[0].time,'ms.')
   const burst=await simulate({...config,latency:30,packet:800})
   assert.equal(burst.playback[0].ms,12000)
+})
+
+test('phone preserves search boundaries and can finish without generating a phantom reply',async()=>{
+  for (const finished of [false,true]) {
+    const durations=finished?[800]:[800,600,2200]
+    const run=await simulate({early:true,response:true,finished,framed:true,durations,latency:1100,packet:100})
+    assert.deepEqual(run.opened.map(o=>o.ms),finished?[800]:[800,600])
+    assert.ok(run.opened[0].at<run.playback[0].time)
+    assert.equal(run.opened[0].at,run.saved[0])
+  }
+})
+
+test('compare opening batches over the simulated watch and phone link',async()=>{
+  // Generated 10 kbps packets, 40 ms delivery steps, fixed link overhead.
+  // Measure the verified player handoff separately from the first write.
+  async function run(head,rate,batch,overhead=65,sealDelay=350) {
+    const times=[],durations=[]
+    const hold=batch===1600 ? 400 : 20
+    let sent=0
+    while(sent+batch<=3200 && sent+batch+hold<=head) {
+      sent+=batch
+      times.push(Math.min(head,Math.ceil((sent+hold)/40)*40))
+      durations.push(batch)
+    }
+    times.push(head+sealDelay,head+4000)
+    durations.push(head-sent,1200)
+    const r=await simulate({profile:{times,rate,overhead},framed:true,early:true,durations})
+    assert.equal(r.opened.length,1)
+    assert.equal(r.opened[0].ms,head)
+    assert.equal(r.opened[0].at,r.saved.at(-2))
+    return [r.saved[0],r.opened[0].at,r.packets]
+  }
+  const examples=[[3400,3.91],[3000,4.15],[3120,5.12]]
+  for(const batch of [400,640,800,1600]) {
+    const results=[]
+    for(const [head,rate] of examples) {
+      const baseline=await run(head,rate,1600)
+      const trial=await run(head,rate,batch)
+      results.push(trial.map((n,i)=>Math.round(baseline[i]-n)))
+    }
+    const mean=i=>Math.round(results.reduce((sum,row)=>sum+row[i],0)/results.length)
+    console.log('Batch',batch,'mean first write gain',mean(0),'ms, playback gain',mean(1),'ms, extra reads',-mean(2),results)
+    if (batch===800) assert.ok(results.every(row=>row[1]>0 && row[2]>=-3))
+  }
+  for(const head of [600,800,840,1200,2000,2400,3120,3200,3600]) {
+    for(const sealDelay of [0,350]) {
+      const old=await run(head,2,1600,160,sealDelay)
+      const fast=await run(head,2,800,160,sealDelay)
+      assert.ok(fast[1]<=old[1]+165,'at most one extra transaction of delay')
+    }
+  }
 })

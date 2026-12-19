@@ -1,12 +1,15 @@
 {
   "name": "muse-gadget-zepp",
-  "version": "0.4.30",
+  "version": "0.5.12",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --experimental-vm-modules --test tests/*.test.js",
     "icon": "node --input-type=module -e \"import { makeIcon } from './scripts/art.js'; await makeIcon()\"",
     "build": "node scripts/zeus.js build",
+    "build:bip": "node scripts/zeus.js build --bip",
+    "preview:bip": "node scripts/zeus.js preview --bip",
+    "check:bip": "pwsh -NoProfile -File scripts/check-build.ps1 -BipMax",
     "preview": "node scripts/zeus.js preview",
     "check:build": "pwsh -NoProfile -File scripts/check-build.ps1"
   },

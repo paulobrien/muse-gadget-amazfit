@@ -10,6 +10,54 @@ from unittest.mock import patch
 import server
 
 class Streaming(unittest.TestCase):
+    def test_search_probe(self):
+        parts = []
+        parts.append(server.turn(dict(streamTest=True, early=True, multi=True, replyKbps=10), parts.append))
+        self.assertEqual(sum(p['ms'] for p in parts), 4600)
+        self.assertEqual([p['ms'] for p in parts], [800,400,800,1600,1000])
+        self.assertEqual([p['seal'].get('response', False) for p in parts if 'seal' in p], [True, True, False])
+
+    def test_opening_batches_keep_opus_and_quiet_joins_identical(self):
+        import zlib
+        tone = b'\x40\x20'*24
+        def collect(source, opening, step):
+            chunks, files, pending = [], [], bytearray()
+            with server.response_files(chunks.append, 10) as engine:
+                engine.opening_ms = opening
+                for pos in range(0, len(source), step*48):
+                    pending.extend(source[pos:pos+step*48])
+                    engine.push(pending)
+                    self.assertTrue(pending)
+                chunks.append(engine.take(pending, len(pending)))
+            raw = b''
+            for n, part in enumerate(chunks):
+                self.assertEqual(part['part'], n)
+                self.assertGreater(part['ms'], 0)
+                raw += base64.b64decode(part['audio'])
+                if 'seal' in part:
+                    self.assertEqual(part['seal'], dict(bytes=len(raw), crc=zlib.crc32(raw)))
+                    files.append(raw)
+                    raw = b''
+            self.assertFalse(raw)
+            self.assertEqual(sum(p['ms'] for p in chunks), len(source)//48)
+            return files, [p['ms'] for p in chunks]
+        for ms in (480,800,820,1600,1620,2420,3000,3120,3200,3220,3400,9210):
+            source = tone*ms
+            old, _ = collect(source, 0, 40)
+            new, times = collect(source, 800, 40)
+            self.assertEqual(old, new)
+            if ms >= 3220:
+                self.assertEqual(times[:4], [800]*4)
+            if ms == 9210:
+                self.assertEqual(times[4:7], [1600]*3)
+        for source in (tone*4500+bytes(400*48)+tone*4000,
+                       tone*2400+bytes(2000*48)+tone*4520,
+                       bytes(4500*48)+tone*4000):
+            for step in (40, 173, 9000):
+                old, _ = collect(source, 0, step)
+                new, _ = collect(source, 800, step)
+                self.assertEqual(old, new)
+
     def test_rates_on_sealed_files(self):
         import zlib
         for rate in (10, 14, 16, 18):

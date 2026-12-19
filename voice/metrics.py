@@ -60,6 +60,8 @@ def summary(report, days=30, recent=5, now=None):
         ('  First data to saved reply', 'remaining'), ('Saved reply to player start', 'startMs'),
         ('Relay total', 'relayMs'), ('  Outside container processing', 'overhead'),
         ('  First streamed clip', 'firstClipMs'),
+        ('  First batch audio length', 'firstBatchMs'),
+        ('  First file ready at relay', 'headReadyMs'),
         ('  VM lookup', 'lookupMs'), ('  Media transport', 'transportMs'),
         ('  Control registration', 'controlMs'),
         ('  Engine', 'engineMs'), ('  Connection', 'connectMs'),
@@ -117,13 +119,13 @@ def summary(report, days=30, recent=5, now=None):
     details = [t for t in turns[:recent] if 'maxGapMs' in t]
     if details:
         lines += ['', 'Delivery timings in ms. After is audio delivered before the largest uncovered gap.',
-                  'UTC minute          InGap  Uncovered   After  NewResp    Hold   Queue    Sink   Write    Emit     Lag']
+                  'UTC minute          InGap  Uncovered   After  NewResp    Hold   Queue    Sink   Write    Emit     Lag  Splits']
         for turn in details:
             dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
             row = measurements(turn)
             columns = [('maxGapMs', 7), ('maxShortfallMs', 10), ('gapAfterMs', 7),
                        ('gapNewResponse', 8), ('maxHoldMs', 7), ('maxQueueGapMs', 7),
-                       ('maxSinkGapMs', 7), ('maxWriteMs', 7), ('maxEmitMs', 7), ('maxLoopLagMs', 7)]
+                       ('maxSinkGapMs', 7), ('maxWriteMs', 7), ('maxEmitMs', 7), ('maxLoopLagMs', 7), ('responseSplits', 7)]
             fields = [f"{round(row[k]):{w}}" if k in row else '-'.rjust(w) for k, w in columns]
             lines.append(f"{dt:%Y-%m-%d %H:%M}  " + ' '.join(fields))
     return '\n'.join(lines)
@@ -131,6 +133,8 @@ def summary(report, days=30, recent=5, now=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bip', action='store_true', help='Read the isolated Bip Max relay')
+    parser.add_argument('--avatars', action='store_true', help='Show private avatar activity instead of voice timings')
     parser.add_argument('--days', type=int, default=30)
     parser.add_argument('--recent', type=int, default=5)
     args = parser.parse_args()
@@ -138,6 +142,16 @@ if __name__ == '__main__':
         parser.error('Use 1 to 30 days and 0 to 500 recent turns.')
     try:
         from authorise import admin
-        print(summary(admin('metrics', {}), args.days, args.recent))
+        if args.avatars:
+            rows = admin('avatar-history', {}, bip=args.bip)['events']
+            cutoff = time() - args.days*86400
+            rows = [row for row in rows if row['minute']*60 >= cutoff]
+            print(f'{len(rows)} avatar events in the last {args.days} days, newest first')
+            for row in rows[:args.recent]:
+                dt = datetime.fromtimestamp(row['minute']*60, timezone.utc)
+                detail = ' '.join(f'{k}={row[k]}' for k in ('bytes','attempt','percent','elapsedMs','dueMs','lateMs','skipped') if k in row)
+                print(f"{dt:%Y-%m-%d %H:%M} UTC  {row['origin']:10} {row['screen']:7} {row['part']:8} {row['action']:14} {detail}")
+        else:
+            print(summary(admin('metrics', {}, bip=args.bip), args.days, args.recent))
     except Exception as error:
         parser.exit(1, f'Timing report unavailable ({type(error).__name__}).\n')

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createContext, SourceTextModule } from 'node:vm'
-import { digest } from '../voice/vault.js'
+import { digest, vault } from '../voice/vault.js'
 
 function pngHeader(edge) {
   const bytes=Buffer.alloc(33)
@@ -17,7 +17,9 @@ async function setup(idle=false) {
   const timers = new Map()
   const context = createContext({ crypto:{
     getRandomValues:crypto.getRandomValues.bind(crypto),
-    subtle:{digest:crypto.subtle.digest.bind(crypto.subtle),timingSafeEqual}
+    subtle:{digest:crypto.subtle.digest.bind(crypto.subtle),timingSafeEqual,
+      importKey:crypto.subtle.importKey.bind(crypto.subtle),encrypt:crypto.subtle.encrypt.bind(crypto.subtle),
+      decrypt:crypto.subtle.decrypt.bind(crypto.subtle)}
   }, TextEncoder, TextDecoder, Response, URL, atob, btoa,
     setTimeout(fn, delay) { timers.set(delay,fn); return delay },
     clearTimeout(delay) { timers.delete(delay) }
@@ -35,7 +37,9 @@ async function setup(idle=false) {
   await worker.evaluate()
   const key = '1'.repeat(64)
   const storage = new Map([['phone',await digest(key)],['device',{}]])
+  storage.put=storage.set
   const room = new worker.namespace.Room({storage,waitUntil(){}})
+  room.portraitOwner=async()=>digest('test-pairing')
   let complete
   room.invoke = () => new Promise(resolve => { complete = resolve })
   async function post(path,body) {
@@ -48,6 +52,40 @@ async function setup(idle=false) {
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
 }
+
+test('only changed 224px avatars opt into a separate authenticated still',async()=>{
+  const {room,key,post}=await setup(true)
+  const id='d'.repeat(64)
+  room.env={}
+  room.updatePicture=async()=>{room.publishPicture('largePicture',{data:new Uint8Array(80)},id);return id}
+  let count=0
+  room.engine=async body=>{
+    count++
+    assert.ok(body.previewFrame)
+    const bytes=Buffer.from(pngHeader(224),'base64')
+    bytes.writeUInt32BE(224,16)
+    bytes.writeUInt32BE(224,20)
+    return {png:bytes.toString('base64')}
+  }
+  const options={edge:224,preview:true}
+  assert.equal((await post('avatar',{edge:224})).preview,undefined)
+  assert.equal((await post('avatar',{...options,revision:id})).preview,undefined)
+  assert.equal(count,0)
+  const {revision,preview}=await post('avatar',options)
+  assert.equal(revision,id)
+  assert.match(preview,/^[a-f0-9]{64}$/)
+  assert.notEqual(preview,id)
+  assert.equal((await post('avatar',{...options,revision:id,test:true})).preview,preview)
+  assert.equal(count,1)
+  const get=async (auth,rev)=>room.fetch(new Request('https://test/portrait',
+    {headers:{Authorization:'Bearer '+auth,'X-Muse-Revision':rev}}))
+  assert.equal((await get('wrong',preview)).status,403)
+  assert.equal((await (await get(key,preview)).arrayBuffer()).byteLength,33)
+  assert.equal((await (await get(key,id)).arrayBuffer()).byteLength,80)
+  room.previewPicture=null
+  room.engine=async()=>({png:pngHeader(224)})
+  assert.equal((await post('avatar',options)).preview,undefined)
+})
 
 test('a ready answer wakes the phone and can only be consumed once', async () => {
   const {room, timers, complete, get, post} = await setup()
@@ -77,6 +115,293 @@ test('the poll timeout leaves a slow answer available to the next request', asyn
   assert.deepEqual(await get(),{error:'Reply expired'})
 })
 
+
+async function credentialFixture() {
+  const {room,storage,key}=await setup(true)
+  delete room.invoke
+  room.env={VAULT:key}
+  const saved=await vault(key,{node_id:'test-device',vm_id:'mine',refresh_token:'before',access_token:'old'})
+  storage.set('device',saved)
+  const read=()=>vault(key,null,storage.get('device'))
+  return {room,storage,saved,read}
+}
+
+test('simultaneous avatar and voice lease rejections share one encrypted renewal before retry',async()=>{
+  const {room,saved,read}=await credentialFixture()
+  let renewals=0,retries=0
+  room.engine=async payload=>{
+    if (payload.renewOnly) {
+      assert.deepEqual(Object.keys(payload).sort(),['device','renewOnly'])
+      renewals++
+      await new Promise(resolve=>setTimeout(resolve,10))
+      return {rotate:{access_token:'new',refresh_token:'after'}}
+    }
+    if (payload.device.access_token==='old') return {renew:true}
+    assert.equal((await read()).refresh_token,'after')
+    assert.equal(payload.device.access_token,'new')
+    retries++
+    return {ok:true}
+  }
+  const results=await Promise.all([room.invoke(saved,{portrait:true}),room.invoke(saved,{audio:'synthetic'})])
+  assert.ok(results.every(r=>r.ok))
+  assert.ok((await room.invoke(saved,{portrait:true})).ok)
+  assert.equal(renewals,1)
+  assert.equal(retries,3)
+})
+
+test('renewal errors stop at one attempt, preserve the vault and never release cached artwork',async()=>{
+  const {room,saved,storage}=await credentialFixture()
+  let renewals=0,checks=0
+  room.engine=async p=>{
+    if (!p.renewOnly) { checks++; return {renew:true} }
+    renewals++
+    return {error:'Pair Muse again'}
+  }
+  const info={}
+  assert.equal(await room.watchOutfit(saved,info),null)
+  assert.equal(info.avatar,'lookup unavailable')
+  assert.equal(storage.get('device'),saved)
+  assert.equal(renewals,1)
+  assert.equal(checks,1)
+  room.engine=async p=>{
+    if (p.renewOnly) { renewals++; return {rotate:{access_token:'new',refresh_token:'after'}} }
+    checks++
+    return {renew:true}
+  }
+  assert.equal((await room.invoke(saved,{portrait:true})).error,'Refresh failed')
+  assert.equal(renewals,2)
+  assert.equal(checks,3)
+})
+
+test('concurrent unreachable portraits share one wake and retry the paired identity once', async () => {
+  const {room,timers,storage,key}=await setup(true)
+  storage.put=storage.set
+  let wakes=0,checks=0
+  room.invoke=async (_,payload)=>{
+    assert.equal(payload.portrait,true)
+    if (payload.wakePortrait) { wakes++; return {wakeStatus:202} }
+    return ++checks<=2 ? {reason:'unreachable'} : {key}
+  }
+  const attempts=[room.portraitKey({},{}),room.portraitKey({},{})]
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(wakes,1)
+  timers.get(3500)()
+  assert.deepEqual(await Promise.all(attempts),[key,key])
+  assert.equal(checks,4)
+  assert.equal(await room.wakePortrait({}),'cooldown')
+  assert.equal(wakes,1)
+})
+
+test('a wake acknowledgement never substitutes for a verified identity',async()=>{
+  const {room,post}=await setup(true)
+  let checks=0
+  room.wakePortrait=async ()=>'accepted'
+  room.invoke=async ()=>{ checks++; return {reason:'unreachable'} }
+  assert.deepEqual(await post('admin/probe',{avatar:true}),{avatar:'Muse unreachable',wake:'accepted'})
+  assert.equal(checks,2)
+  assert.deepEqual(await post('avatar',{edge:224}),{revision:null,edge:224})
+  assert.equal(checks,4)
+})
+
+test('avatar wake respects throttling, refusals, identity failure and read-only probes', async () => {
+  const {room,storage,post}=await setup(true)
+  storage.put=storage.set
+  for (const reason of ['lookup','forbidden','unpaired','auth_rejected',undefined]) {
+    room.invoke=async (_,p)=>{ assert.ok(!p.wakePortrait); return {reason} }
+    assert.equal(await room.portraitKey({},{}),null)
+  }
+  room.invoke=async (_,p)=>{ assert.ok(!p.wakePortrait); return {reason:'unreachable'} }
+  assert.deepEqual(await post('admin/probe',{avatar:true,storedOnly:true}),{avatar:'Muse unreachable'})
+  assert.equal(storage.has('portraitWake'),false)
+  for (const [wakeStatus,retryAfter,seconds] of [[403,null,600],[404,null,600],[429,120,120],[503,180,180],[429,null,60]]) {
+    storage.delete('portraitWake')
+    let wakes=0
+    room.invoke=async (_,p)=>{
+      if (p.wakePortrait) { wakes++; return {wakeStatus,retryAfter} }
+      return {reason:'unreachable'}
+    }
+    const before=Date.now()
+    assert.equal(await room.portraitKey({},{}),null)
+    assert.ok(storage.get('portraitWake').until>=before+seconds*1000)
+    assert.equal(await room.portraitKey({},{}),null)
+    assert.equal(wakes,1)
+  }
+})
+
+async function outfitFixture() {
+  const ctx=await setup(true)
+  const {room,post}=ctx
+  const files=new Map()
+  const source='b'.repeat(64)
+  const idle=await digest('watch-sheet-v4-muse-224/'+source)
+  const motion=await digest('watch-motion-v1/'+source)
+  room.env={PACKS:{
+    async put(path,data,options) {
+      files.set(path,{size:data.length,customMetadata:options.customMetadata,
+        async arrayBuffer(){return data.slice().buffer}})
+      return true
+    },
+    async get(path) {return files.get(path)}
+  }}
+  const art={edge:224,feather:6,sides:'B',sideFrames:2,palette:'fedcba876543',png:pngHeader(224)}
+  room.invoke=async (_,opts)=>opts.idleKey ? art : {key:source}
+  const read=()=>post('avatar',{edge:224,theme:true})
+  const poses=parent=>post('avatar',{motion:true,parent})
+  const offline=()=>{
+    room.largePicture=room.motionPicture=null
+    room.wakePortrait=async()=>'refused'
+    room.invoke=async(_,opts)=>{
+      assert.ok(!opts.idleKey)
+      return {reason:'unreachable'}
+    }
+  }
+  return {...ctx,files,source,idle,motion,read,poses,offline}
+}
+
+test('watch downloads a breathing outfit and both poses without idle, then upgrades the same revision',async()=>{
+  const {room,post,source,idle,motion,read,poses,offline,files}=await outfitFixture()
+  let hasIdle=false, stillCalls=0, motions=0, idleCalls=0
+  const art={edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224)}
+  const live=async(_,o)=>{
+    if (!o.idleKey) return {key:source,hasIdle,motionMask:3}
+    assert.equal(o.idleKey,source)
+    if (o.motion) {motions++; return {...art,motionMask:3}}
+    if (o.still) {stillCalls++; return art}
+    idleCalls++
+    return art
+  }
+  room.invoke=live
+  const first=await read()
+  assert.equal(first.revision,await digest('watch-breath-v1/'+source))
+  assert.notEqual(first.revision,idle)
+  assert.equal((await poses(first.revision)).revision,motion)
+  assert.equal(files.size,2)
+  assert.equal((await post('admin/probe',{avatar:true,edge:224,storedOnly:true})).source,'Breathing cache')
+  assert.deepEqual([stillCalls,motions,idleCalls],[1,1,0])
+  offline()
+  assert.deepEqual(await read(),first)
+  assert.equal((await poses(first.revision)).revision,motion)
+  room.invoke=live
+  hasIdle=true
+  const upgrade=await post('avatar',{edge:224,theme:true,revision:first.revision})
+  assert.equal(upgrade.revision,idle)
+  assert.equal((await poses(idle)).revision,motion)
+  assert.deepEqual([stillCalls,motions,idleCalls],[1,1,1])
+  assert.equal(files.size,3)
+})
+
+test('pose downloads are independent of a failed still and cannot attach to another outfit',async()=>{
+  const {room,post,source,read,files,poses}=await outfitFixture()
+  const jobs=[]
+  room.ctx.waitUntil=p=>jobs.push(p)
+  room.invoke=async(_,o)=>{
+    if (!o.idleKey) return {key:source,hasIdle:false,motionMask:1}
+    if (o.still) return {error:'Image unavailable'}
+    assert.equal(o.motion,true)
+    return {edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224),motionMask:1}
+  }
+  assert.equal((await read()).revision,null)
+  await Promise.all(jobs)
+  assert.equal(files.size,1)
+  assert.equal(room.motionPicture,undefined)
+  assert.equal((await poses('0'.repeat(64))).revision,null)
+  assert.equal((await post('admin/probe',{motion:true})).source,'R2')
+})
+
+test('a single available pose upgrades to two without waiting for an idle movie',async()=>{
+  const {room,source,read,poses}=await outfitFixture()
+  let motionMask=2
+  room.invoke=async(_,o)=>!o.idleKey ? {key:source,hasIdle:false,motionMask} :
+    {edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224),motionMask}
+  const single=await read()
+  const one=await poses(single.revision)
+  assert.ok(one.revision)
+  motionMask=3
+  const full=await read()
+  assert.notEqual(single.revision,full.revision)
+  assert.equal((await poses(single.revision)).revision,null)
+  const both=await poses(full.revision)
+  assert.ok(both.revision)
+  assert.notEqual(both.revision,one.revision)
+})
+
+test('latest pairing sheets survive memory loss, fail closed and update together',async()=>{
+  const {room,storage,post,files,read,poses,idle,motion,offline,key}=await outfitFixture()
+  const first=await read()
+  assert.equal(first.revision,idle)
+  assert.equal((await poses(idle)).revision,motion)
+  assert.equal(files.size,2)
+  offline()
+  assert.deepEqual(await read(),first)
+  assert.equal((await poses('c'.repeat(64))).revision,null)
+  assert.equal((await poses(idle)).revision,motion)
+  for (const id of [idle,motion]) {
+    const image=await room.fetch(new Request('https://test/portrait',
+      {headers:{Authorization:'Bearer '+key,'X-Muse-Revision':id}}))
+    assert.equal(image.status,200)
+    assert.equal((await image.arrayBuffer()).byteLength,33)
+  }
+  assert.equal((await post('admin/probe',{avatar:true,edge:224})).source,'Last known')
+  assert.equal((await post('admin/probe',{avatar:true,edge:224,storedOnly:true})).avatar,'Muse unreachable')
+  const owner=room.portraitOwner
+  room.portraitOwner=async()=>digest('different device')
+  assert.equal((await read()).revision,null)
+  room.portraitOwner=owner
+  for (const reason of ['lookup','auth_rejected','unpaired','forbidden',undefined]) {
+    room.invoke=async()=>({reason})
+    assert.equal((await read()).revision,null)
+    assert.equal((await poses(idle)).revision,null)
+  }
+  offline()
+  const path='v1/idle/watch/v4/'+idle+'.png'
+  const saved=files.get(path)
+  files.set(path,{...saved,customMetadata:{...saved.customMetadata,sha:'0'.repeat(64)}})
+  assert.equal((await read()).revision,null)
+  files.set(path,saved)
+  room.invoke=async (_,opts)=>opts.idleKey ? {error:'No idle clip'} : {key:'d'.repeat(64)}
+  assert.equal((await read()).revision,null)
+  assert.notEqual(storage.get('lastPortrait').idle,idle)
+  offline()
+  assert.equal((await read()).revision,null)
+  assert.equal((await poses(idle)).revision,null)
+})
+
+test('one-time admin migration validates both sheets and the phone cannot override it',async()=>{
+  const {room,storage,post,read,poses,idle,motion,offline}=await outfitFixture()
+  const original=await read()
+  await poses(idle)
+  storage.delete('lastPortrait')
+  offline()
+  const seedPortrait={idle,motion}
+  assert.equal((await post('avatar',{edge:224,seedPortrait})).revision,null)
+  assert.equal((await post('admin/probe',{seedPortrait:{idle,motion:'a'.repeat(64)}})).error,'Access denied')
+  assert.equal(storage.has('lastPortrait'),false)
+  assert.deepEqual(await post('admin/probe',{seedPortrait}),{seeded:true})
+  assert.deepEqual(await post('admin/probe',{seedPortrait:{idle:motion,motion:idle}}),{seeded:false})
+  assert.deepEqual(await read(),original)
+  assert.equal((await poses(idle)).revision,motion)
+  room.invoke=async(_,opts)=>opts.idleKey ?
+    {edge:224,feather:6,sides:'B',sideFrames:2,png:pngHeader(224)} : {key:'e'.repeat(64)}
+  const newer=await read()
+  assert.notEqual(newer.revision,idle)
+  const next=await poses(newer.revision)
+  assert.notEqual(next.revision,motion)
+  offline()
+  assert.deepEqual(await read(),newer)
+  assert.deepEqual(await poses(newer.revision),next)
+})
+
+test('late live identity cannot overwrite a more recent confirmation',async()=>{
+  const {room,storage}=await outfitFixture()
+  let finish
+  room.invoke=()=>new Promise(resolve=>{finish=resolve})
+  const earlier=room.watchOutfit({},{})
+  room.invoke=async()=>({key:'f'.repeat(64)})
+  const later=await room.watchOutfit({},{})
+  finish({key:'a'.repeat(64)})
+  assert.equal(await earlier,null)
+  assert.equal(storage.get('lastPortrait').idle,later.idle)
+})
 
 test('avatar uses only the paired identity and refuses the wrong phone or revision', async () => {
   const {room,storage,key,post} = await setup(true)
@@ -613,4 +938,272 @@ test('only a negotiated growing reply permits a seal, and the Worker forwards bo
       assert.deepEqual((await post('result',{...job,part:1})).seal,seal)
     }
   }
+})
+
+test('response-aware Fast streams forward multiple sealed files and an explicit end only after a response',async t=>{
+  for(const mode of ['normal','finished','unsealed','legacy']) {
+    const {room,post}=await withSql(t)
+    const seal={bytes:300,crc:0x12345678,response:true}
+    room.invoke=async (_,args,emit)=>{
+      assert.equal(!!args.multi,mode!=='legacy')
+      for (let part=0;part<3;part++)
+        emit({part,audio:'abcd',ms:600,growing:true,seal:mode==='unsealed'?undefined:seal})
+      if(mode==='normal') return {part:3,followUp:true,audio:'abcd',ms:2000,growing:true,seal:{bytes:300,crc:1}}
+      return {part:3,growing:true,finished:true,followUp:true}
+    }
+    const job=await post('turn',{audio:'clip',stream:true,continuous:true,growing:true,early:true,multi:mode!=='legacy'})
+    await room.job.pending
+    if(['legacy','unsealed'].includes(mode)) {
+      assert.ok((await post('result',{...job,part:0})).error)
+      continue
+    }
+    assert.equal(room.job.progress.headMs,600)
+    const latest=(await post('admin/metrics',{})).turns[0]
+    assert.equal(latest.firstBatchMs,600)
+    assert.equal(latest.headReadyMs,latest.firstClipMs)
+    for(let part=0;part<3;part++) assert.deepEqual((await post('result',{...job,part})).seal,seal)
+    const last=await post('result',{...job,part:3})
+    assert.equal(latest.followUp,undefined)
+    assert.equal(last.followUp,true)
+    assert.equal(!!last.finished,mode==='finished')
+    assert.equal(!!last.audio,mode==='normal')
+  }
+})
+
+test('chat rotates the owner handle, rejects stale continuations and releases on Done', async()=>{
+  const {room,storage,key,post}=await setup(true)
+  const seen=[]
+  const answer=async o=>{
+    seen.push(o)
+    if(o.chatControl) return {ok:true}
+    return {audio:'sample',part:0,growing:true,ms:1400,seal:{bytes:32,crc:35}}
+  }
+  room.invoke=(_,o)=>answer(o)
+  room.engine=answer
+  const input={audio:'test',stream:true,continuous:true,growing:true,early:true,multi:true,chat:true}
+  const first=await post('turn',input)
+  assert.equal(first.chat,true)
+  assert.equal((await post('result',{...first,part:0})).ms,1400)
+  assert.equal((await post('conversation',{...first,action:'ready'})).ok,true)
+  storage.set('phone','3'.repeat(64))
+  assert.equal((await post('conversation',{...first,action:'done'})).error,'Access denied')
+  storage.set('phone',await digest(key))
+  assert.equal((await post('conversation',{...first,action:'speak'})).ok,true)
+  const second=await post('turn',{...input,previous:first.id})
+  assert.notEqual(second.id,first.id)
+  assert.equal((await post('result',{...second,part:0})).ms,1400)
+  assert.equal((await post('turn',{...input,previous:first.id})).error,'Chat ended')
+  assert.equal((await post('conversation',{...first,action:'done'})).error,'Access denied')
+  assert.equal((await post('conversation',{...second,action:'done'})).ok,true)
+  assert.equal((await post('turn',{...input,previous:second.id})).error,'Chat ended')
+  assert.equal(room.chat,null)
+  assert.deepEqual(seen.map(o=>o.chatControl || o.previous || 'new'),['new','ready','speak',first.id,'done'])
+})
+
+test('a motion sheet can only be fetched for the linked outfit',async()=>{
+  const {room,post}=await setup(true)
+  let conversions=0
+  const key='4'.repeat(64)
+  room.env={PACKS:{get:async()=>null,put:async()=>true}}
+  room.invoke=async(_,o)=>{
+    if (!o.motion) return {key}
+    conversions++
+    assert.equal(o.idleKey,key)
+    return {png:pngHeader(224),edge:224,feather:6,sides:'B',sideFrames:0}
+  }
+  assert.equal((await post('avatar',{motion:true,parent:key})).revision,null)
+  assert.equal(conversions,0)
+  const parent=await digest('watch-sheet-v4-muse-224/'+key)
+  const a=await post('avatar',{motion:true,parent})
+  assert.equal(a.motion,true)
+  assert.equal(a.revision,await digest('watch-motion-v1/'+key))
+  assert.equal(conversions,1)
+})
+
+test('opt-in reaction sheets honour the parent, supplied mask, cache and older clients',async()=>{
+  const {room,post,source,read,offline}=await outfitFixture()
+  let extraMask=5,count=0
+  const art={edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224)}
+  room.invoke=async(_,o)=>{
+    if (!o.idleKey) return {key:source,hasIdle:true,motionMask:0,extraMask}
+    if (o.extra) { count++; return {...art,motionMask:extraMask} }
+    return art
+  }
+  const normal=await read()
+  assert.equal(normal.extra,undefined)
+  const query=()=>post('avatar',{edge:224,theme:true,extras:true})
+  const newer=await query()
+  assert.equal(newer.revision,normal.revision)
+  assert.match(newer.extra,/^[a-f0-9]{64}$/)
+  const reactions=parent=>post('avatar',{motion:true,extra:true,parent})
+  assert.equal((await reactions('a'.repeat(64))).revision,null)
+  const first=await reactions(newer.revision)
+  assert.equal(first.revision,newer.extra)
+  assert.equal(first.mask,5)
+  assert.equal((await reactions(newer.revision)).revision,first.revision)
+  assert.equal(count,1)
+  extraMask=7
+  const full=await query()
+  assert.notEqual(full.extra,newer.extra)
+  assert.equal((await reactions(full.revision)).mask,7)
+  assert.equal(count,2)
+  offline()
+  assert.equal((await reactions(full.revision)).revision,full.extra)
+})
+
+test('avatar history distinguishes background, timed test and foreground, rejects unauthorised and raw fields',async t=>{
+  const {room,storage,post,key,worker}=await withSql(t)
+  const revision='a'.repeat(64)
+  room.updatePicture=async()=>{room.publishPicture('largePicture',{data:new Uint8Array(75)},revision);return revision}
+  await post('avatar',{origin:'hourly',screen:'off',edge:224})
+  await post('avatar',{origin:'foreground',edge:224,revision})
+  const headers={authorization:'Bearer '+key,'x-muse-revision':revision,'x-muse-origin':'test','x-muse-screen':'on'}
+  await room.fetch(new Request('https://test/portrait',{headers}))
+  await post('avatar-event',{origin:'hourly',screen:'off',part:'preview',action:'failedFile',attempt:3,percent:0,secret:'private'})
+  await post('avatar-event',{origin:'private',screen:'private',action:'cacheHit',part:revision,bytes:999999999})
+  const rows=(await post('admin/avatar-history',{})).events
+  assert.deepEqual(rows.map(x=>x.action),['cacheHit','failedFile','download','current','lookup','ready','lookup'])
+  assert.equal(rows[1].percent,0)
+  assert.equal(rows[2].origin,'test')
+  assert.equal(rows[2].bytes,75)
+  assert.equal(rows[3].origin,'foreground')
+  assert.equal(rows[6].screen,'off')
+  assert.equal(rows[6].origin,'hourly')
+  assert.ok(!JSON.stringify(rows).includes('private') && !JSON.stringify(rows).includes(revision))
+  assert.equal(rows[0].bytes,undefined)
+  assert.ok(storage.due>Date.now())
+  const bad=await room.fetch(new Request('https://test/avatar-event',{method:'POST',headers:{authorization:'Bearer bad'},body:'{}'}))
+  assert.equal(bad.status,403)
+  const denied=await worker.namespace.default.fetch(new Request('https://test/admin/avatar-history',
+    {method:'POST',headers:{authorization:'Bearer '+key,'content-length':'2'},body:'{}'}),{ADMIN:'0'.repeat(64)})
+  assert.equal(denied.status,403)
+  for(let n=0;n<500;n++) room.metrics().avatar('test','off','preview','sent')
+  assert.equal((await post('admin/avatar-history',{})).events.length,500)
+  storage.sql.exec('UPDATE avatar_events SET minute=minute-?',30*24*60)
+  await room.alarm()
+  assert.equal(storage.sql.exec('SELECT * FROM avatar_events').toArray().length,0)
+})
+
+test('0.5.11 scopes the outfit to the pairing and source across breathing, partial and full animation',async()=>{
+  const {room,post,source,offline,read}=await outfitFixture()
+  let key=source, hasIdle=false, motionMask=0, extraMask=0
+  const art={edge:224,feather:6,sides:'B',sideFrames:0,png:pngHeader(224)}
+  room.invoke=async (_,opts)=>opts.idleKey ? {...art,motionMask} : {key,hasIdle,motionMask,extraMask}
+  const get=()=>post('avatar',{edge:224,theme:true,extras:true,outfitInfo:true})
+  const a=await get()
+  assert.match(a.outfit,/^[0-9a-f]{64}$/)
+  assert.notEqual(a.outfit,key)
+  assert.equal(a.breathing,true)
+  assert.equal(a.motionMask,0)
+  assert.equal(a.extraMask,0)
+  assert.equal((await read()).outfit,undefined)
+  hasIdle=true
+  motionMask=1
+  const b=await get()
+  assert.equal(b.outfit,a.outfit)
+  assert.notEqual(b.revision,a.revision)
+  assert.equal(b.breathing,false)
+  assert.equal(b.motionMask,1)
+  motionMask=3
+  extraMask=7
+  const c=await get()
+  assert.notEqual(c.motionRevision,b.motionRevision)
+  assert.equal(c.extraMask,7)
+  assert.equal(c.outfit,b.outfit)
+  key='3'.repeat(64)
+  const other=await get()
+  assert.notEqual(other.outfit,c.outfit)
+  assert.equal((await room.outfitInfo(c.revision)).outfit,undefined)
+  room.portraitOwner=async()=>digest('another pairing')
+  const paired=await get()
+  assert.notEqual(paired.outfit,other.outfit)
+  offline()
+  const fallback=await get()
+  assert.equal(fallback.outfit,paired.outfit)
+  assert.equal(fallback.lastKnown,true)
+  assert.equal((await read()).lastKnown,undefined)
+  const check=await post('admin/check',{})
+  assert.equal(check.avatarProtocol,2)
+  assert.equal(check.active,false)
+  room.lock=true
+  assert.equal((await post('admin/check',{})).active,true)
+})
+
+test('avatar decisions retain only fixed labels and timing in private history',async t=>{
+  const {post}=await withSql(t)
+  const actions=['instant','noHint','hintExpired','baseChanged','slotChanged','fileMissing','fileChanged',
+    'noBaseline','hintInvalid','hintSaved','hintFailed','sameOutfit','newOutfit','sameOnWatch','waitIdle',
+    'waitMotion','waitExtra','lastKnown','cooldown','previewMiss']
+  for (const action of actions) {
+    const result=await post('avatar-event',{action,part:'preview',origin:'foreground',elapsedMs:123,
+      path:'secret file',outfit:'1'.repeat(64)})
+    assert.equal(result.ok,true)
+  }
+  assert.equal((await post('avatar-event',{action:'untrusted'})).ok,undefined)
+  const {events}=await post('admin/avatar-history',{})
+  assert.deepEqual(events.map(e=>e.action),actions.reverse())
+  assert.ok(!JSON.stringify(events).includes('secret') && !JSON.stringify(events).includes('1111111111'))
+})
+
+test('0.5.12 timer events accept bounded timing data only and remain private',async t=>{
+  const {post}=await withSql(t)
+  assert.equal((await post('admin/check',{})).retryTimers,true)
+  for(const action of ['timerSet','timerFired','timerCancelled','timerExpired']) {
+    const result=await post('avatar-event',{action,part:'muse',origin:'test',elapsedMs:301000,
+      lateMs:241000,dueMs:60000,skipped:2,device:'private',url:'private'})
+    assert.equal(result.ok,true)
+  }
+  await post('avatar-event',{action:'timerFired',dueMs:12345,lateMs:-1,skipped:5})
+  await post('avatar-event',{action:'timerSet',dueMs:'60000',lateMs:1800001,skipped:0.25})
+  await post('avatar-event',{action:'retry',dueMs:60000,lateMs:5,skipped:1})
+  const rows=(await post('admin/avatar-history',{})).events
+  assert.equal(rows.length,7)
+  for (const e of rows.slice(0,3)) {
+    assert.equal(e.lateMs,undefined)
+    assert.equal(e.dueMs,undefined)
+    assert.equal(e.skipped,undefined)
+  }
+  for (const e of rows.slice(3)) {
+    assert.equal(e.dueMs,60000)
+    assert.equal(e.lateMs,241000)
+    assert.equal(e.skipped,2)
+    assert.equal(e.elapsedMs,301000)
+    assert.equal(e.origin,'test')
+  }
+  assert.ok(!JSON.stringify(rows).includes('private'))
+})
+
+test('Bip Max linking requires an open admin window, exact comparison and no existing phone',async()=>{
+  const {room,storage,post,key}=await setup(true)
+  storage.delete('phone')
+  storage.delete('device')
+  room.env={}
+  assert.ok((await post('admin/setup',{step:'open'})).error)
+  room.env={SETUP_PROFILE:'bip-max'}
+  const status=()=>post('status',{setup:true})
+  assert.equal((await status()).step,'computer')
+  const expired=await post('admin/setup',{step:'open'})
+  room.setup.until=Date.now()-1
+  assert.equal((await status()).step,'computer')
+  assert.ok((await post('admin/setup',{step:'approve',id:expired.id})).error)
+  const {id}=await post('admin/setup',{step:'open'})
+  assert.deepEqual(await post('admin/setup',{step:'poll',id}),{})
+  const candidate=await status()
+  assert.equal(candidate.code,(await digest(key)).slice(0,12))
+  assert.equal(candidate.step,'compare')
+  const other=await room.fetch(new Request('https://test/status',{method:'POST',
+    headers:{authorization:'Bearer '+'a'.repeat(64)},body:'{"setup":true}'}))
+  assert.deepEqual(await other.json(),{step:'other'})
+  assert.equal((await post('admin/setup',{step:'poll',id})).code,candidate.code)
+  assert.ok((await post('admin/setup',{step:'approve',id,code:'bad'})).error)
+  assert.ok((await post('admin/setup',{step:'approve',id:expired.id,code:candidate.code})).error)
+  assert.equal(storage.has('phone'),false)
+  assert.ok((await post('admin/setup',{step:'approve',id,code:candidate.code})).ok)
+  assert.equal(storage.get('phone'),await digest(key))
+  assert.equal((await status()).step,'muse')
+  assert.ok((await post('admin/phone',{code:'012345abcdef'})).error)
+  assert.ok((await post('admin/setup',{step:'open'})).error)
+  storage.set('device',{})
+  assert.equal((await status()).step,'ready')
+  assert.equal((await post('admin/check',{})).setupProfile,'bip-max')
 })

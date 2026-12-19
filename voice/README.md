@@ -1,14 +1,55 @@
 # Voice relay and pairing
 
-The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The avatar service keeps its own credentials. This version also binds the existing muse-avatar-packs R2 bucket to the watch Worker. Its code only reads from the bucket.
+The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The avatar service keeps its own credentials. This version also binds the existing muse-avatar-packs R2 bucket to the watch Worker. It reads existing packs and writes generated watch sheets to the private bucket.
+
+## Avatar activity
+
+In 0.5.12 the phone reports **timerSet**, **timerFired**, **timerCancelled** and **timerExpired**. All times are milliseconds from the first lookup in a background check. **dueMs** identifies the intended deadline and **elapsedMs** identifies when the phone reported the event. **lateMs** is the delay beyond the deadline. **skipped** counts other slots combined into the current lookup, including any due in the next 30 seconds. On expiry it counts all remaining slots, including the expired one. No new lookup starts beyond 630 seconds.
+
+For example, a timer due at 60000 that fires at 301000 reports 241000 late and two skipped. One lookup starts immediately. If the outfit is incomplete, the next target stays at 600000. A late **timerSet** indicates that earlier work took time before the timer could be armed. An on-time set followed by a late **timerFired** points to callback scheduling. A missing event is inconclusive because telemetry is best effort. Look for **retry** and a server **lookup** to verify the attempt.
+
+Version 0.5.11 uses avatar protocol 2 with engine 33. The paired phone requests outfitInfo on 224px checks. The Worker scopes the opaque outfit identifier to the pairing and the SDK source key. This keeps stills usable when the idle or pose files change. A different source timestamp or pairing gets a distinct identifier. Old phones keep their original response format. Use the private admin check for avatarProtocol and active, and the avatar probe with edge 224 and outfitInfo true for availability flags only.
+
+- **lastKnown** means the relay used its saved identity while Muse was unreachable. This schedules another check even for a legacy entry without an outfit identifier. **sameOnWatch** means the manual test still saw the saved revision. **waitIdle**, **waitMotion** and **waitExtra** identify incomplete animation sets. **cooldown** limits repeated background work. These labels describe the condition. A subsequent **retry** records a new attempt.
+- **hintSaved** means a preview is eligible on the next launch. **instant** means the phone selected it before confirmation. Check **sending**, **sent** and **installed** for the actual transfer. **sameOutfit** permits reuse across sheet revisions. **newOutfit** means the revision changed without a matching identity.
+- **noHint**, **hintExpired**, **baseChanged**, **slotChanged**, **fileMissing**, **fileChanged**, **noBaseline**, **hintInvalid**, **hintFailed** and **previewMiss** describe skipped or unsuccessful preview paths. The event log never stores outfit identifiers.
+
+Starting in 0.5.10 a recently prepared preview can start transferring at the same time as the foreground revision check. Its cacheHit and sending elapsedMs measure time since the phone received the foreground request. A preview installed receipt can describe a temporary display. The muse installed receipt confirms that the full animation was saved. Events inside a minute can reach the server out of order.
+
+A pending primary lookup can be followed by up to four phone retries. The **muse** part has nominal deadlines of 60000, 180000, 300000 and 600000 ms. The initial test or hourly origin is retained. The screen field on a timer retry is unknown because the phone has no new watch reading. A retry event describes the attempt. Check for the related lookup event to confirm it reached Cloudflare.
+
+With 0.5.8 and later, a scheduled or test lookup can produce cache events for preview, muse (idle), motion and extra. File transfers to the watch now start only in the foreground. Expect a current-revision lookup, preview cache hit, preview send and an idle transfer when the watch app opens after a changed outfit. The existing engine 33 routes support this without a new deployment.
+
+From the watch project root on the paired PC run the following read-only command.
+
+```powershell
+.local/pair-venv/Scripts/python.exe -B voice/metrics.py --avatars --days 1 --recent 40
+```
+
+The private admin route returns up to 500 avatar events from the last 30 days, newest first. The same alarm that expires voice timing records prunes this separate table. The report reads SQLite without waking the voice container. Entries store the server UTC minute, fixed labels and bounded counts only. No request body, credentials, images, revisions, IP addresses or raw errors are kept in this table.
+
+* **hourly**, **test** and **foreground** distinguish automatic alarms, the one-minute test and an open page. **off** or **on** is the display state at alarm time, not a measurement of the wearer's sleep. Older clients or unavailable readings produce **unknown**.
+* **lookup** proves the authorised request reached the relay. **current**, **pending**, **ready**, **previewReady** and **busy** record the result. **download** means the relay served the image response. A phone-side idle download during an alarm prepares a local file only.
+* **converted**, **cached**, **cacheHit**, **sending**, **retry**, **failedFile** and **sent** are best-effort companion reports. **installed** comes from the foreground watch after display and metadata checks. **kept** means a duplicate preview was ignored. **rejected** indicates a validation failure or stale file. A receipt can be missed if Zepp is suspended.
+* Check the watch's alarm marker alongside gaps in the report. An absent lookup alone cannot distinguish a missed alarm, a lost Bluetooth handoff, a suspended phone, failed authentication or an offline connection.
+
+## Engine 33
+
+For scheduled updates, 0.5.6 requests a private single-frame preview when the outfit changes. The Worker derives its key from the complete parent revision, validates the 224 × 224 PNG and reuses the existing private R2 lifetime. The container crops the first frame from a verified 672 × 896 sheet in memory. Only the authorised phone can download it. The admin probe with avatar, preview and storedOnly set to true and edge set to 224 reports preview and full byte counts without returning the picture. This probe can populate the preview cache.
+
+## Engine 32
+
+Version 0.5.5 opts in to a separate reactions sheet. The relay checks the current owner and avatar, derives an independent cache revision from the outfit and the three-bit availability mask, and keeps the older two-pose sheet compatible. Bits 1, 2 and 4 select waking, making_something and milestone_level_up. Use the authenticated probe with motion and extra both true to check the current sheet without returning artwork. A mask of 7 means all three actions are ready. A missing source file is never stored as a complete sheet. No live voice call is needed.
 
 ## Build and deploy from the project root
 
-Use PowerShell 7, Node 24, Docker Desktop with Linux containers, Windows Python 3.13 and a Wrangler login on the intended Workers Paid account. Use a local upstream SDK checkout containing the revision in Stage.ps1.
+Use PowerShell 7, Node 24, Docker Desktop with Linux containers, Windows Python 3.13 and a Wrangler login on the intended Workers Paid account. The staging script downloads the pinned upstream SDK commit into the ignored local cache and extracts the Linux package and its licence. For offline setup, pass an existing upstream checkout with that commit using the optional -Sdk parameter. The ESP32 project is independent.
+
+Create a private R2 bucket for this installation and set the PACKS bucket name in wrangler.jsonc before deployment. Configure the 30-day expiry rule for the v1/idle/ prefix. Check that the Worker name and bucket point to your own resources. A deployment uses one Muse identity and one authorised phone.
 
 ```powershell
 npm ci --prefix voice
-./voice/Stage.ps1 -Sdk ../muse-gadget/sdk
+./voice/Stage.ps1
 python -m venv .local/pair-venv
 .local/pair-venv/Scripts/python.exe -m pip install -r voice/requirements-win.txt
 docker build -t muse-watch-voice:local voice
@@ -177,13 +218,61 @@ The existing adaptive=true field indicates that the client accepts a relay-selec
 
 Both authenticated streamTest probes should return replyKbps equal to 10 on engine 24. The Fast probe still expects two closed files with a 4740 ms first file and 8800 ms total. The probes use generated audio and skip Muse. See [the listening comparison](../docs/streaming.md).
 
-## Engine 22 and watch 0.4.26
+## Engine 28 and watch 0.5.0
 
-The default remains a single continuous Opus file. For the opt-in path the watch requests early delivery over the binary bridge and the phone passes early=true alongside the existing stream, continuous and growing fields. Engine 22 sends at most two file seals. Each carries the cumulative file length and CRC-32 over unpacked Opus records. A new optional eight-byte extension on DATA frames uses flag 8. The original 3456-byte audio payload still fits one ZML fragment. Existing clients never request the extension.
+The watch always requests Fast multipart playback. Conversation Mode also requests chat on the first turn. The linked phone maps the local turn number to an opaque job ID. The next request carries that ID as previous. A successful turn rotates the handle. The Worker verifies ownership and rejects a stale continuation. The pinned SDK keeps one admitted call alive in the container with paced silence between recordings. A fresh call never silently substitutes for a failed continuation.
+
+The phone posts ready, speak and done to /conversation. After each reply the engine allows up to 75 seconds for playback, then 16 seconds from ready for a 12-second watch countdown and transport overhead. Speak reserves up to 60 seconds for recording and upload. A five-minute deadline covers the entire call. A lost watch, Worker eviction or a provider ending the call can interrupt Chat. No conversation ID or transcript goes into timing history.
+
+The private motion sheet contains six working frames followed by six waiting frames. Identity checks surround the downloads of working and waiting_for_subagents. The relay discards the original movies after conversion. A separate derived key in the existing private bucket keeps the 224 px sheet isolated from the idle loop. An authenticated admin probe with motion=true checks and warms the paired cache, returning only status and size details. The streamTest probes use generated audio and never open a voice call.
+
+## Engine 27 and watch 0.4.32
+
+**Speak** after a reply starts a new recording on the same page. The relay can reuse control registration while it is warm (75 seconds), and the phone still runs its normal preflight on microphone start. The watch does not hold a live microphone or make background voice calls.
+
+The private relay checks the pinned SDK's waiting state and the last approved assistant transcript event in memory. It keeps only a boolean for terminal question punctuation. The final audio frame or completion marker can carry a follow-up hint in flag 32. There is no transcript or prompt flag in timing history. Haptics run at most once after the last file completes. Earlier relays still support the new controls without the cue.
+
+See [the SDK review](../docs/sdk-review.md) for the limits of cross-call context and alternatives.
+
+## Engine 26 and watch 0.4.31
+
+Fast replies using multi=true send up to four 800 ms batches at the start of the first response, keeping at least one 20 ms packet for the file seal. After 3200 ms or the first response boundary, the usual 1600 ms schedule resumes. Quiet joins, playback checks and the 350 ms response guard are unchanged. The authenticated synthetic probe with streamTest, early and multi enabled returns firstBatchMs=800, headMs=1200, closedFiles=3, totalMs=4600 and replyKbps=10. It does not contact Muse.
+
+The private timing report includes firstBatchMs (duration of audio in the first streamed batch) and headReadyMs (elapsed Worker time until the first intermediate file is sealed). Compare firstClipMs with headReadyMs on the relay, and firstDataMs with audibleMs on the watch. The two clocks start at different points. All values use the existing timing retention policy.
+
+## Earlier Fast mode releases
+
+Engine 25 and 0.4.31 negotiate multi=true together with early=true. ResponseDone alone cannot end a file because PCM can arrive late. When Working remains true and the completed response matches the audio, wait 350 ms without further audio and check the pinned SDK queues. A change of the response ID on PCM being written also permits a boundary. Only audible files of at least 240 ms qualify. Keep the SDK in charge of ending the call. A response file carries flag 16 alongside the seal flag on the binary bridge. If no more audio follows, FINISH confirms the previously sealed file. No empty audio file is required. The numeric responseSplits metric counts these boundaries. The synthetic admin probe with streamTest=true, early=true and multi=true expects three files, a 1200 ms first file and 4600 ms total.
+
+Fast off uses a single continuous Opus file. For the opt-in path the watch requests early delivery over the binary bridge and the phone passes early=true alongside the existing stream, continuous and growing fields. Engine 22 sends at most two file seals. Each carries the cumulative file length and CRC-32 over unpacked Opus records. A new optional eight-byte extension on DATA frames uses flag 8. The original 3456-byte audio payload still fits one ZML fragment. Existing clients never request the extension.
 
 To verify a rollout without contacting Muse, send streamTest=true and early=true to the authenticated admin probe. The fixture should report two closed files, a 4740 ms head and 8800 ms total. A call with no qualifying quiet interval keeps one file. End-of-call waits and interruption handling are unchanged. Watch timing reports can include audibleMs, the elapsed time until the player confirms playback before the final save. The metrics command uses this field when present. It is a player event, not proof of audible output. The retention rules have not changed.
 
 ## Avatar relay
+
+### Waking a suspended Muse for avatar sync
+
+Deploy engine 31 with its Worker. A rejected lease lookup (HTTP 401) triggers one shared credential renewal for avatar, registration and voice paths. The room stores the encrypted replacement before one retry, even if the original request was cancelled. The renewal carries no audio and opens no call. A second rejection, other failed lookups and a mismatched VM cannot authorise cached artwork.
+
+The private avatar probe distinguishes a missing idle clip, an invalid clip reference, a failed identity recheck and a changed revision. A missing clip gives no estimate of when Muse will publish it.  Foreground and scheduled avatar lookups share the same path. If the SDK reports an unreachable Muse transport, the relay verifies that the paired VM is still leased to this device, asks the Muse API to wake that VM and retries identity once after 3.5 seconds on acceptance. A failed lease lookup, an invalid identity or a missing animation does not trigger a wake. The relay never guesses a revision from the contents of R2. Voice requests are unchanged.
+
+Concurrent lookups share the wake. The room persists a minimum 30-second interval, ten minutes after a refusal or a missing endpoint, and observes Retry-After or exponential backoff for 429 and 503. Regular hourly checks can therefore wake an idle Muse. For troubleshooting, the private admin avatar probe reports the wake outcome and any remaining transport failure. The storedOnly probe still validates identity but never requests a wake or renders an animation.
+
+### Missing animations on a 224px watch
+
+When a fresh paired identity has a still but no idle movie, the Worker requests the still from that same identity. The engine checks the revision and the image URL before and after download. It accepts bounded WebP, PNG or JPEG data, removes the connected white background or uses the original alpha channel, and renders twelve frames. A three-second breathing cycle keeps the hem in place and lifts the shoulders and head about three watch pixels. The full animation and the breathing sheet have different cache keys. Each live lookup checks for a real idle movie, even if the revision has not changed. The watch therefore upgrades on a later sync without a new Zepp package.
+
+For a changed outfit the Worker can prepare the two action poses even while the still is transferring or if rendering fails. The linked phone must still present the matching parent revision to receive them. The private motion probe works without an idle sheet. Its motionMask reports 1 for working, 2 for waiting and 3 for both. When Muse publishes only one action, it fills both slots until the other is available. A change from one to both gives existing clients a new parent revision so they fetch both poses. Transient download failures cannot populate the complete pair cache with a partial result. Legacy 176px sheets remain unchanged.
+
+### Last confirmed watch outfit
+
+Both foreground and hourly checks try the live identity first. For the 224px watch format, the room saves the expected idle, breathing, motion and optional pack revision hashes with a hash of the paired node and VM. A newly confirmed outfit replaces these references together, even when a clip is still rendering. The room never lists the bucket to guess the latest outfit. Images remain subject to the private R2 lifecycle and checksum validation.
+
+Only an unreachable Muse transport following a successful lease check allows the linked phone to retrieve these saved sheets. A missing lease, failed authentication, different pairing, incorrect motion parent or unavailable file leaves the installed animation in place. The storedOnly and fresh admin probes deliberately skip this fallback. An ordinary avatar or motion probe reports Last known when it succeeds this way.
+
+For a pre-existing cache with no saved references, an authenticated administrator can initialise the pairing once via POST /admin/probe with a seedPortrait object containing idle and motion revision hashes. Verify both 224px sheets belong to this pairing and the same outfit before migration. Their original files have no pairing metadata. The relay validates each sheet and refuses to replace an existing record. Never put private revisions in source control.
+
+### Rendering and storage
 
 Deploy the Worker and current engine together. The linked phone asks for the 224-pixel format. The relay fits each of twelve poses into 212 pixels with a six-pixel black margin and tiles them into a 672 × 896 PNG. Older clients receive a 528 × 704 sheet. Each format has independent revision hashes for Muse originals and ESP32 fallbacks. The v4 revisions trigger a refresh without reinstalling the app.
 

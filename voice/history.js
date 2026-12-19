@@ -1,5 +1,11 @@
 // Private timing history in the existing Room SQLite store. Accept only
 // known scalars. Never persist a turn ID, token, transcript, audio or error text.
+export const avatarClientActions=['converted','cacheHit','cacheLost','cached','cacheFailed','queued','sent','failed','stalled',
+  'cancelled','listener','outboxError','transferError','downloadError','convertError','retry','sending',
+  'missing','installed','kept','rejected','failedFile','error','instant','noHint','hintExpired','baseChanged',
+  'slotChanged','fileMissing','fileChanged','noBaseline','hintInvalid','hintSaved','hintFailed','sameOutfit',
+  'newOutfit','sameOnWatch','waitIdle','waitMotion','waitExtra','lastKnown','cooldown','previewMiss',
+  'timerSet','timerFired','timerExpired','timerCancelled']
 const DAY=86400000
 const DAYS=30, LIMIT=500
 const durations=['clipMs','replyMs','lookupMs','controlMs','transportMs','connectMs',
@@ -19,16 +25,49 @@ export class TurnHistory {
   constructor(store) {
     this.store=store
     this.sql=store.sql
+    this.sql.exec('CREATE TABLE IF NOT EXISTS avatar_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, minute INTEGER NOT NULL, event TEXT NOT NULL)')
     this.sql.exec(`CREATE TABLE IF NOT EXISTS turn_metrics (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, minute INTEGER NOT NULL,
       outcome TEXT NOT NULL, relay TEXT NOT NULL, watch TEXT)`)
   }
+  // Fixed labels and bounded integers only, never raw headers, paths or revisions.
+  avatar(origin,screen,part,action,details={},now=Date.now()) {
+    const pick=(v,allowed)=>allowed.includes(v) ? v : 'unknown'
+    const event={
+      origin:pick(origin,['hourly','test','foreground']),
+      screen:pick(screen,['on','off']),
+      part:pick(part,['preview','muse','motion','extra']),
+      action:pick(action,['lookup','ready','current','pending','busy','download','expired','previewReady',
+        ...avatarClientActions])
+    }
+    for (const [k,max] of [['bytes',2500000],['percent',100],['attempt',3],['elapsedMs',1800000]]) {
+      const n=details[k]
+      if (Number.isInteger(n) && valid(n,max)) event[k]=n
+    }
+    if (['timerSet','timerFired','timerExpired','timerCancelled'].includes(event.action)) {
+      if ([60000,180000,300000,600000].includes(details.dueMs)) event.dueMs=details.dueMs
+      if (Number.isInteger(details.lateMs) && valid(details.lateMs,1800000)) event.lateMs=details.lateMs
+      if (Number.isInteger(details.skipped) && valid(details.skipped,4)) event.skipped=details.skipped
+    }
+    this.sql.exec('INSERT INTO avatar_events(minute,event) VALUES (?,?)',Math.floor(now/60000),JSON.stringify(event))
+    this.pruneAvatars(now)
+  }
+  pruneAvatars(now) {
+    this.sql.exec('DELETE FROM avatar_events WHERE minute <= ?',Math.floor((now-DAYS*DAY)/60000))
+    this.sql.exec('DELETE FROM avatar_events WHERE seq <= (SELECT seq FROM avatar_events ORDER BY seq DESC LIMIT 1 OFFSET ?)',LIMIT)
+  }
+  avatars(now=Date.now()) {
+    this.pruneAvatars(now)
+    const rows=this.sql.exec('SELECT minute,event FROM avatar_events ORDER BY seq DESC LIMIT ?',LIMIT).toArray()
+    return {days:DAYS,limit:LIMIT,events:rows.map(row=>({minute:row.minute,...JSON.parse(row.event)}))}
+  }
   prune(now=Date.now()) {
+    this.pruneAvatars(now)
     this.sql.exec('DELETE FROM turn_metrics WHERE minute <= ?',Math.floor((now-DAYS*DAY)/60000))
     this.sql.exec('DELETE FROM turn_metrics WHERE seq <= (SELECT seq FROM turn_metrics ORDER BY seq DESC LIMIT 1 OFFSET ?)',LIMIT)
   }
   async schedule() {
-    const [row]=this.sql.exec('SELECT MIN(minute) AS oldest FROM turn_metrics').toArray()
+    const [row]=this.sql.exec('SELECT MIN(minute) AS oldest FROM (SELECT MIN(minute) AS minute FROM turn_metrics UNION ALL SELECT MIN(minute) FROM avatar_events)').toArray()
     if (row.oldest==null) return
     const due=row.oldest*60000+DAYS*DAY
     const set=await this.store.getAlarm()
@@ -44,13 +83,13 @@ export class TurnHistory {
     for (const field of ['controlReused','endAck','drained','settled','limited']) {
       if (typeof t?.[field]==='boolean') relay[field]=t[field]
     }
-    for (const field of ['speed','parts','inputFrames','sentFrames','responses','audioChunks','gapNewResponse']) {
+    for (const field of ['speed','parts','inputFrames','sentFrames','responses','responseSplits','audioChunks','gapNewResponse']) {
       if (Number.isInteger(t?.[field]) && valid(t[field],5000000)) relay[field]=t[field]
     }
-    const outcome=job.cancelled?'cancelled':job.result?.audio?'reply':'failed'
+    const outcome=job.cancelled?'cancelled':(job.result?.audio || job.result?.finished===true)?'reply':'failed'
     if (job.stream && job.progress) {
       relay.fast=job.early===true
-      copyMs(relay,job.progress,['headMs'])
+      copyMs(relay,job.progress,['headMs','firstBatchMs','headReadyMs'])
       if (outcome!=='reply') {
         // The final engine envelope may never arrive. Do not retain audio,
         // job identifiers, exceptions or arbitrary request fields.

@@ -7,10 +7,12 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog
 
 
-def admin(action, data):
-    directory = Path.home() / 'AppData/Local/MuseGadget/WatchVoice'
+def admin(action, data, *, bip=False):
+    profile='WatchVoiceBip' if bip else 'WatchVoice'
+    worker='muse-watch-bip-max' if bip else 'muse-watch-voice'
+    directory = Path.home() / 'AppData/Local/MuseGadget' / profile
     base = (directory / 'host.txt').read_text().strip()
-    if not re.fullmatch(r'https://muse-watch-voice\.[a-z0-9-]+\.workers\.dev', base):
+    if not re.fullmatch('https://'+re.escape(worker)+r'\.[a-z0-9-]+\.workers\.dev', base):
         raise ValueError('Invalid endpoint')
     secret = json.loads((directory / 'worker.json').read_text())['ADMIN']
     request = urllib.request.Request(base+'/admin/'+action, data=json.dumps(data).encode(),

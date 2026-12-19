@@ -225,3 +225,19 @@ test('close cancels local retries and dimension errors are visible',()=>{
   assert.equal(other.labels.at(-1),'Image 123x456')
   other.close()
 })
+
+test('a failed inbox entry cannot block the completed retry on launch',()=>{
+  const shown=[]
+  const files=[{readyState:'error'},{readyState:'transferred',
+    fileSize:1204224,filePath:'data://download/muse-224-0.png',
+    params:{type:'muse',slot:0,edge:224,revision:'b'.repeat(64)}}]
+  let saved
+  const close=watchPortrait({
+    idle:()=>true,now:()=>0,read:()=>saved,write:(_,v)=>{saved=v},size:()=>1204224,
+    display:path=>{shown.push(path);return true},next:()=>files.shift(),
+    listen:()=>{},unlisten:()=>{},every:()=>1,cancel:()=>{}
+  })
+  assert.deepEqual(shown,['data://download/muse-224-0.png'])
+  assert.equal(JSON.parse(saved).slot,0)
+  close()
+})

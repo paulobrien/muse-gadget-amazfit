@@ -42,6 +42,18 @@ class Online:
         return dict(ssid='Already online', rssi=-40, secure=False)
 
 
+class RadioProblem(RuntimeError):
+    # Display only these fixed messages. Never surface a raw SDK exception.
+    def __init__(self, reason):
+        self.heading, self.advice = {
+            'off': ('Bluetooth is off', 'Turn on Bluetooth in Windows Settings, then retry. Your phone link is saved.'),
+            'service': ('Bluetooth unavailable', 'Windows could not open the Muse Bluetooth service. Check the adapter and close any other pairing window.'),
+            'broadcast': ('Broadcast failed', 'Windows could not broadcast the full Muse service. Check your Bluetooth adapter or use the Ubuntu setup guide. Your phone link is saved.'),
+            'ubuntu': ('Check Ubuntu Bluetooth', 'Ubuntu needs a Bluetooth adapter with BlueZ advertising support. Check the USB connection and retry.')
+        }[reason]
+        super().__init__(self.heading)
+
+
 class Bluetooth:
     controller = None
     limit = 23
@@ -52,9 +64,16 @@ class Bluetooth:
     async def open(self, name=None):
         self.loop = asyncio.get_running_loop()
         self.queue = asyncio.Queue()
-        self.provider = (await GattServiceProvider.create_async(SERVICE)).service_provider
+        result = await GattServiceProvider.create_async(SERVICE)
+        self.provider = result.service_provider
         if not self.provider:
-            raise RuntimeError('Radio unavailable')
+            if result.error.name in ('RADIO_NOT_AVAILABLE', 'DISABLED_BY_USER'):
+                from winrt.windows.devices.bluetooth import BluetoothAdapter
+                from winrt.windows.devices.radios import RadioState
+                adapter = await BluetoothAdapter.get_default_async()
+                if adapter and (await adapter.get_radio_async()).state == RadioState.OFF:
+                    raise RadioProblem('off')
+            raise RadioProblem('service')
         async def add(uid, props):
             options = GattLocalCharacteristicParameters()
             options.characteristic_properties = props
@@ -67,11 +86,14 @@ class Bluetooth:
         self.tx.add_subscribed_clients_changed(self.change)
         options = GattServiceProviderAdvertisingParameters()
         options.is_connectable = options.is_discoverable = True
-        self.provider.start_advertising(options)
-        await asyncio.sleep(3)
-        if self.provider.advertisement_status not in (2, 4):
-            self.provider.stop_advertising()
-            raise RuntimeError('Advertising unavailable')
+        try:
+            self.provider.start_advertising(options)
+            await asyncio.sleep(3)
+            if self.provider.advertisement_status.name != 'STARTED':
+                raise RadioProblem('broadcast')
+        except BaseException:
+            self.close()
+            raise
 
     def change(self, sender, args):
         clients = list(sender.subscribed_clients)
@@ -118,10 +140,27 @@ class Bluetooth:
             threading.Timer(delay,self.controller.on_disconnect).start()
 
     def close(self):
-        self.provider.stop_advertising()
+        provider = getattr(self, 'provider', None)
+        if provider and provider.advertisement_status.name in ('STARTED', 'STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA'):
+            try:
+                provider.stop_advertising()
+            except OSError:
+                if provider.advertisement_status.name not in ('ABORTED', 'STOPPED'):
+                    raise
 
 
-def provision(credentials, commit, node):
+async def check_windows_radio():
+    # Use a separate disposable transport, with no SDK session or credentials.
+    probe = Bluetooth()
+    try:
+        await probe.open()
+    except OSError:
+        raise RadioProblem('service') from None
+    finally:
+        probe.close()
+
+
+def provision(credentials, commit, node, client=None):
     vms, status = muse_api.fetch_vms_with_status(credentials.access_token,
         muse_api.api_root(credentials.api_url_v2))
     if status != 200 or not vms:
@@ -135,15 +174,16 @@ def provision(credentials, commit, node):
                   vm_id=muse_api.vm_session_id(vms[0]), api_url_v2=credentials.api_url_v2,
                   noise_host=credentials.noise_host)
     try:
-        if commit(lambda: admin('pair',device).get('ok',False)):
+        if commit(lambda: (client or admin)('pair',device).get('ok',False)):
             return
     except Exception:
         pass
     raise ProvisionFailed('error_storage')
 
 
-async def pair(radio, ui):
-    if admin('check',{}).get('paired'):
+async def pair(radio, ui, client=None):
+    client=client or admin
+    if client('check',{}).get('paired'):
         messagebox.showinfo('Muse','The watch already has a paired identity.')
         return
     tls.client_context()
@@ -163,7 +203,7 @@ async def pair(radio, ui):
     await radio.open(ident.ble_name)
     controller = radio.controller = SetupController(pairing=session, identity=ident, version=__version__,
         transport=radio, network=Online(), on_complete=done.set,
-        provision=lambda c,save:provision(c,save,ident.setup_node_id))
+        provision=lambda c,save:provision(c,save,ident.setup_node_id,client))
     controller.start()
     pump = asyncio.create_task(radio.pump())
     import tkinter as tk
@@ -190,7 +230,8 @@ async def pair(radio, ui):
         controller.stop()
         radio.close()
     if done.is_set():
-        messagebox.showinfo('Muse','Pairing saved. Tap Link phone on the watch to check.')
+        messagebox.showinfo('Muse','Pairing saved. Open the watch app to check.')
+        return True
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 // Store only watch sheets derived directly from Muse. This private prefix
 // inherits the same expiry as the ESP32 packs without sharing their keys.
 const path = id => 'v1/idle/watch/v4/'+id+'.png'
-const maxBytes = edge => edge===224 ? 1875000 : 1200000
+const maxBytes = edge => edge==='preview' ? 160000 : edge===224 ? 1875000 : 1200000
 const integer = n => Number.isInteger(n) && n>0 && n<=65535
 const fingerprint = async data => {
   const hash = await crypto.subtle.digest('SHA-256',data)
@@ -13,7 +13,8 @@ function checked(edge,data,info) {
   const header = new DataView(data.buffer,data.byteOffset,data.length)
   if (header.getUint32(0)!==0x89504e47 || header.getUint32(4)!==0x0d0a1a0a ||
       header.getUint32(8)!==13 || header.getUint32(12)!==0x49484452 ||
-      header.getUint32(16)!==edge*3 || header.getUint32(20)!==edge*4) return null
+      header.getUint32(16)!==(edge==='preview' ? 224 : edge*3) ||
+      header.getUint32(20)!==(edge==='preview' ? 224 : edge*4)) return null
   const {palette,feather,sideFrames,sides,sourceWidth,sourceHeight} = info
   const sheet = {data,edge}
   if (edge===224) {

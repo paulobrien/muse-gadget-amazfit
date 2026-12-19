@@ -4,6 +4,9 @@ import { phoneRequest, phoneResponse } from '../lib/audio-wire.js'
 import { echo } from '../lib/packet'
 
 AppSideService(BaseSideService({
+  onCall(data) {
+    if (data && data.op==='hourly') return relay(data).catch(()=>{})
+  },
   onRequest(data, reply) {
     if (data && data.op) {
       relay(data).then(result => reply(null,result)).catch(() => reply(null,{error:'Phone offline'}))

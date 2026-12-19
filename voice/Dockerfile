@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir imageio-ffmpeg==0.6.0 "cryptography>=46" "websock
 WORKDIR /app
 COPY .sdk/linux/src/musegadget ./musegadget
 COPY .sdk/LICENSE ./SDK-LICENSE
-COPY audio.py delivery.py portrait.py server.py ./
+COPY audio.py dialog.py delivery.py portrait.py server.py ./
 COPY --from=matte /matte /app/matte
 USER 65534
 EXPOSE 8080

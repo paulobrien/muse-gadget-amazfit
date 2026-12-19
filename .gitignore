@@ -1,3 +1,7 @@
+/.codex-attachments/
+worker.json
+host.txt
+*.local.json
 node_modules/
 dist/
 build/
@@ -19,3 +23,4 @@ build/
 __pycache__/
 voice/.sdk/
 app-side/endpoint.js
+app-side/endpoint.bip.js

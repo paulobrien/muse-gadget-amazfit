@@ -25,7 +25,7 @@ function setup() {
   const app=createSession(controls,s=>{state=s.phase})
   app.open()
   return { app,player,controls,stats:()=>({creates,writes,level,state}),
-    play() { app.testMic(); app.main(); tick(); app.main() },
+    play() { app.main(); app.main(); tick(); app.main() },
     complete() { events[5]() } }
 }
 

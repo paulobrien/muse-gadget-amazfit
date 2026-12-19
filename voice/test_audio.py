@@ -176,7 +176,19 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     def test_rotation(self, refresh, fetch):
         fetch.return_value = ([], 401)
         refresh.return_value = (dict(access_token='a', refresh_token='b'), 200)
-        self.assertEqual(turn(self.payload), dict(rotate=refresh.return_value[0]))
+        self.assertEqual(turn(self.payload), dict(renew=True))
+        self.assertEqual(turn(dict(device=self.d,portrait=True)),dict(renew=True))
+        refresh.assert_not_called()
+        fetch.reset_mock()
+        self.assertEqual(turn(dict(device=self.d,renewOnly=True)),dict(rotate=refresh.return_value[0]))
+        fetch.assert_not_called()
+        refresh.assert_called_once()
+        refresh.return_value = (None,401)
+        self.assertEqual(turn(dict(device=self.d,renewOnly=True)),dict(error='Pair Muse again'))
+        for status in (403,429,503,None):
+            fetch.return_value = ([],status)
+            self.assertEqual(turn(dict(device=self.d,portrait=True)),dict(key=None,reason='lookup'))
+        self.assertEqual(refresh.call_count,2)
         fetch.return_value = ([dict(vm_id='wrong')], 200)
         self.assertEqual(turn(self.payload)['error'], 'Check Muse VM')
 

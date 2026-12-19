@@ -1,3 +1,4 @@
+import { checksum } from '../lib/voice.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { transformSync } from 'esbuild'
@@ -54,11 +55,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   const log = { getLogger: () => ({ debug() {}, info() {}, warn() {}, log() {}, error() {} }) }
   const port = 15
   let savedKey, approved = false, polls = 0, uploaded
-  settingsStorage.getItem = () => savedKey
-  settingsStorage.setItem = (_,key) => { savedKey = key }
+  let last, alarmOptions, alarmCount=0, service, woke=false
+  settingsStorage.getItem = name => name==='voice-v1' ? savedKey : last
+  settingsStorage.setItem = (name,key) => { if (name==='voice-v1') savedKey=key; else last=key }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
   let level=50, writes=0, denyVolume=false
-  let recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
+  let pulses=0,recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
   const sample = Buffer.from(audio).reverse()
   const framed=Buffer.concat(Array.from({length:80},(_,i)=>{
     const frame=Buffer.alloc(53,i)
@@ -76,7 +78,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   const inbox = new EventEmitter()
   let check, parcel, download, release, offline=false
   inbox.getNextFile=()=>{const f=parcel;parcel=null;return f}
-  const revision='b'.repeat(64)
+  const revision='b'.repeat(64), actions=[]
   const phone = environment({
     network:{downloader:{downloadFile(args) {
       download=args
@@ -86,7 +88,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     }}},
     image:{convert:async args=>{
       assert.equal(args.filePath,'data://download/resolved/source.png')
-      assert.match(args.targetFilePath,/^data:\/\/download\/muse-224-[01]\.png$/)
+      assert.match(args.targetFilePath,/^data:\/\/download\/muse-(?:motion-)?224-[01]\.png$/)
       assert.notEqual(args.targetFilePath,args.filePath)
       // A successful phone conversion can leave size reporting to the inbox.
       return {targetFilePath:args.targetFilePath}
@@ -106,9 +108,18 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     fetch: async ({url,headers,body}) => {
       if (url.endsWith('/link')) return {body:{key:'a'.repeat(64)}}
       assert.equal(headers.Authorization,'Bearer '+'a'.repeat(64))
+      if (url.endsWith('/avatar-event')) return {body:{ok:true}}
       if (url.endsWith('/avatar')) {
+        if (woke) {
+          assert.equal(JSON.parse(body).origin,'hourly')
+          assert.equal(JSON.parse(body).screen,'off')
+        }
+        if (JSON.parse(body).motion) {
+          assert.equal(JSON.parse(body).parent,revision)
+          return {body:{revision:'c'.repeat(64),edge:224,motion:true}}
+        }
         assert.equal(JSON.parse(body).edge,224)
-        assert.equal(JSON.parse(body).revision,'')
+        assert.equal(JSON.parse(body).revision,woke ? revision : '')
         return {body:{revision,edge:224,palette:'ff99aa94ecff'}}
       }
       if (url.endsWith('/timing')) {
@@ -126,10 +137,15 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         assert.equal(JSON.parse(body).continuous,true)
         assert.equal(JSON.parse(body).growing,true)
         assert.equal(JSON.parse(body).adaptive,true)
-        assert.equal(JSON.parse(body).early===true,turns===4,'Only the fifth question should request Fast playback')
+        assert.equal(JSON.parse(body).early,true,'Every question uses Fast playback')
+        if (turns===6) assert.equal(JSON.parse(body).previous,'job')
         turns++
         uploaded = Buffer.from(JSON.parse(body).audio,'base64')
-        return {body:'{"id":"job"}'}
+        return {body:{id:'job',chat:JSON.parse(body).chat===true}}
+      }
+      if (url.endsWith('/conversation')) {
+        actions.push(JSON.parse(body).action)
+        return {body:{ok:true}}
       }
       ms += 2000
       assert.ok(url.endsWith('/result'))
@@ -137,14 +153,16 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       if (turns===4 || turns===5) {
         const part=JSON.parse(body).part
         if (turns===5 && part===6) await new Promise(resolve=>{release=resolve})
-        return {body:{part,growing:true,more:part<(turns===5?6:1),audio:(turns===5?framed:sample).toString('base64'),ms:1600}}
+        const full=turns===4 && part===1 ? Buffer.concat([sample,sample]) : turns===5 && part===6 && Buffer.concat(Array(7).fill(framed))
+        const seal=full ? {bytes:full.length,crc:checksum(0,full)} : undefined
+        return {body:{part,seal,growing:true,more:part<(turns===5?6:1),audio:(turns===5?framed:sample).toString('base64'),ms:1600}}
       }
       if (turns===3) {
         const part=JSON.parse(body).part
         if (part===1) await new Promise(resolve=>{ release=resolve })
         return {body:{part,more:part===0,audio:sample.toString('base64'),ms:1600,relayMs:part?4800:undefined}}
       }
-      return {body:polls++?{audio:sample.toString('base64'),ms:1800,relayMs:3500}:{waiting:true}}
+      return {body:polls++?{audio:sample.toString('base64'),ms:1800,relayMs:3500,followUp:turns===1 || turns===6}:{waiting:true}}
     },
     sideService: { appInfo: { app: { appName: 'Muse' } } },
     Logger: log, messaging: { peerSocket }, settings: { settingsStorage },
@@ -186,10 +204,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   }
   const device = {
     '@zos/ble/TransferFile': { default:class { getInbox() { if (offline) throw Error('offline'); return inbox } } },
+    '@zos/alarm': { REPEAT_HOUR:3, REPEAT_ONCE:0, getAllAlarms:()=>[17,18].slice(0,alarmCount),
+      set(opts){ alarmCount++; alarmOptions=opts; return 16+alarmCount } },
     '@zos/app': osApp, '@zos/ble': ble,
     '@zos/utils': { log, EventBus: EventEmitter, px: n => n },
     '@zos/timer': { setTimeout, clearTimeout },
-    '@zos/display': { setPageBrightTime() {}, resetPageBrightTime() {},
+    '@zos/display': { getSettings:()=>({screen:{status:2}}), setPageBrightTime() {}, resetPageBrightTime() {},
       pauseDropWristScreenOff() {}, resetDropWristScreenOff() {} },
     '@zos/fs': {
       O_RDONLY:0,O_WRONLY:1,O_APPEND:8,
@@ -235,6 +255,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       },
       rmSync: ({path}) => files.delete(path) ? 0 : 1
     },
+    '@zos/device':{getDeviceInfo:()=>({width:466})},
     '@zos/ui': {
       getImageInfo:src=>{
         if (offline) throw Error('No image metadata')
@@ -255,6 +276,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
         widgets.push(widget)
         return widget
       }
+    },
+    '@zos/sensor': {
+      Vibrator:class { start(opts){assert.equal(opts.mode,3);pulses++} },
+      VIBRATOR_SCENE_SHORT_LIGHT:3
     },
     '@zos/media': {
       id: { RECORDER: 1, PLAYER: 2 }, codec: { OPUS: 1 },
@@ -295,7 +320,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     __$$app$$__: { __globals__: { __scopedGlobals__: {} } }, __$$module$$__: { id: 1 },
     __$$R$$__: name => device[name] || {},
     getApp: () => ({ _options: app }),
-    App: o => { app = o }, Page: o => { page = o },
+    AppService: o=>{service=o}, App: o => { app = o }, Page: o => { page = o },
     setInterval: (fn,ms) => { if (ms===5000) { check=fn;return 2 }; if (ms > 100) return setInterval(fn,10); timer = fn; return 1 },
     clearInterval: id => { if (id === 1) timer = null; else clearInterval(id) }
   }, device)
@@ -313,6 +338,10 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await watch('page/index.js')
     page.onInit()
     page.build()
+    assert.equal(alarmOptions.delay,120)
+    assert.equal(alarmOptions.url,'app-service/hourly')
+    assert.equal(alarmOptions.repeat_type,3)
+    assert.ok(shown().includes('First sync in 2m'))
     const face = widgets.find(w=>w.type===5)
     const [left,right] = widgets.filter(w=>w.type===4)
     function checkForeground(portrait,layer=widgets) {
@@ -372,38 +401,18 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(level,50)
     assert.equal(players,1)
     assert.equal(sends,0)
-    assert.ok(shown().includes('Fast on'))
-    assert.ok(!shown().includes('Fast off'))
-    assert.equal(files.has('muse-fast.bin'),false)
-    tap('Fast on')
-    assert.ok(shown().includes('Fast off'))
+    assert.ok(shown().includes('Chat off'))
+    assert.ok(!shown().includes('Chat on'))
+    assert.equal(files.has('muse-chat.bin'),false)
+    tap('Chat off')
+    tap('Chat on')
+    assert.ok(shown().includes('Chat off'))
     const checkClean=enabled=>{
-      assert.deepEqual([...files.keys()],['muse-fast.bin'])
-      assert.deepEqual([...new Uint8Array(files.get('muse-fast.bin'))],[enabled ? 1 : 0])
+      assert.deepEqual([...files.keys()],['muse-chat.bin'])
+      assert.deepEqual([...new Uint8Array(files.get('muse-chat.bin'))],[enabled ? 1 : 0])
     }
-    tap('Test mic')
-    assert.ok(lights()[0].includes('listen'))
-    assert.ok(!shown().includes('Auto on'))
-    assert.ok(!shown().includes('Checking mic'))
-    assert.ok(shown().includes('Stop'))
-    assert.ok(shown().includes('Mic test'))
-    timer()
-    tap('Stop')
-    timer()
-    assert.equal(sends, 0)
-    const playedEvent = new Promise(resolve => events.once('played', resolve))
-    tap('Phone test')
-    await Promise.race([playedEvent, new Promise((_, reject) => {
-      setTimeout(() => reject(Error('Phone timeout. Display shows ' + shown())), 1600).unref()
-    })])
-    assert.equal(sends, 4)
-    assert.equal(replies, sends)
-    assert.equal(played, 'data://mic-return.opus')
-    assert.deepEqual(new Uint8Array(files.get('mic-return.opus')), audio)
-    assert.ok(shown().includes('Reply verified'))
-    assert.ok(shown().includes('Echo 24.0 kB/s'), shown().join(', '))
-    tap('Done')
-    checkClean(false)
+    assert.ok(!shown().includes('Test mic'))
+    assert.ok(!shown().includes('Resend'))
     const waitFor = async text => {
       for (let i=0;i<100;i++) {
         if (shown().includes(text)) return
@@ -419,6 +428,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     await waitFor('Muse ready')
     const beforeRecord=checks
     tap('Speak')
+    assert.ok(lights()[0].includes('listen'))
+    assert.ok(shown().includes('Stop & send'))
     // Let the new START-time status check finish while the mic is active.
     for(let i=0;i<40 && checks===beforeRecord;i++) await new Promise(resolve=>setTimeout(resolve,5))
     assert.equal(checks,beforeRecord+1)
@@ -428,7 +439,11 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     timer()
     assert.equal(uploaded,undefined)
     assert.ok(lights()[0].includes('think'))
-    await waitFor('Muse reply')
+    await waitFor('Your turn')
+    assert.equal(pulses,1)
+    assert.equal(captures,1)
+    assert.ok(shown().includes('Speak'))
+    assert.ok(!shown().includes('Resend'))
     assert.deepEqual(uploaded,Buffer.from(audio))
     assert.equal(polls,2)
     assert.ok(shown().includes('Up 24.0   Down 24.0 kB/s'), shown().join(', '))
@@ -444,16 +459,16 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(telemetry[0].id,'job')
     const before={plays,players,sends}
     for (let i=1;i<=3;i++){
-      tap('Play reply')
+      tap('Replay')
       assert.equal(plays,before.plays+i)
       assert.equal(players,before.players)
       assert.equal(played,'data://muse-reply.opus')
       assert.equal(sends,before.sends)
       assert.equal(turns,1)
     }
-    tap('Done')
-    checkClean(false)
-    assert.equal(shown().some(s => s.includes('kB/s') || s.includes('total')),false)
+    assert.equal(pulses,1)
+    assert.equal(captures,1)
+    // One tap goes directly from the reply to a new recording.
     // A full-length voice question exceeds the old 96 KiB buffer. Verify every byte.
     recording=Uint8Array.from({length:128001},(_,i)=>(i*31)%251)
     tap('Speak')
@@ -472,7 +487,8 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(closed,opened)
     assert.equal(recorders,1)
     assert.equal(players,1)
-    assert.equal(captures,3)
+    assert.equal(captures,2)
+    assert.equal(pulses,1)
     assert.equal(plays,before.plays+4)
     tap('Done')
     assert.ok(shown().includes('Speak'))
@@ -492,7 +508,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(played,'data://muse-voice-1.opus')
     const completePlays=plays
     const completeSends=sends
-    tap('Play reply')
+    tap('Replay')
     assert.equal(plays,completePlays+2)
     assert.equal(sends,completeSends)
     tap('Done')
@@ -506,17 +522,17 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(plays,prior+1)
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat([sample,sample]))
     assert.equal(opened,closed)
-    tap('Play reply')
+    tap('Replay')
     assert.equal(plays,prior+2)
     tap('Done')
-    const fastLabels=()=>shown().filter(label=>label==='Fast on' || label==='Fast off')
-    assert.deepEqual(fastLabels(),['Fast off'])
-    tap('Fast off')
-    assert.deepEqual(fastLabels(),['Fast on'])
+    const chatLabels=()=>shown().filter(label=>label==='Chat on' || label==='Chat off')
+    assert.deepEqual(chatLabels(),['Chat off'])
+    tap('Chat off')
+    assert.deepEqual(chatLabels(),['Chat on'])
     const beforeWarmup=checks
     recording=Uint8Array.from(framed)
     tap('Speak')
-    assert.deepEqual(fastLabels(),[])
+    assert.deepEqual(chatLabels(),[])
     timer()
     timer()
     timer()
@@ -531,7 +547,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(plays,prior+2)
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(6).fill(framed)))
     release()
-    await waitFor('Muse reply')
+    await waitFor('Chat open  12s')
     assert.equal(turns,5)
     assert.equal(checks,beforeWarmup+1)
     const question=Buffer.from(framed)
@@ -543,7 +559,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.ok(!files.has('muse-voice-0.opus'))
     assert.deepEqual(Buffer.from(files.get('muse-reply.opus')),Buffer.concat(Array(7).fill(framed)))
     assert.equal(opened,closed)
-    tap('Play reply')
+    tap('Replay')
     assert.equal(played,'data://muse-reply.opus')
     assert.equal(plays,prior+4)
     for (let i=0;i<100 && telemetry.length<5;i++) await new Promise(resolve=>setTimeout(resolve,3))
@@ -554,7 +570,23 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     files.set('muse-voice-65.opus',new ArrayBuffer(30))
     tap('Done')
     checkClean(true)
-    assert.deepEqual(fastLabels(),['Fast on'])
+    for(const title of ['Your turn  12s','Chat open  12s']) {
+      tap('Speak')
+      timer()
+      tap('Stop & send')
+      timer()
+      await waitFor(title)
+    }
+    const manual=captures
+    ms+=12000
+    timer()
+    await waitFor('Chat ended')
+    await new Promise(resolve=>setTimeout(resolve,20))
+    assert.equal(captures,manual)
+    assert.deepEqual(actions,['ready','done','ready','speak','ready','done'])
+    tap('Done')
+    checkClean(true)
+    assert.deepEqual(chatLabels(),['Chat on'])
     check()
     for (let i=0;i<80 && !files.has('muse-outfit.json');i++) await new Promise(resolve=>setTimeout(resolve,5))
     // The first transfer reports the old dimensions despite 224 metadata.
@@ -567,7 +599,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(fallback.y,42)
     assert.equal(JSON.parse(files.get('muse-outfit.json')).pending,true)
     assert.ok(shown().includes('Small avatar'))
-    assert.deepEqual(fastLabels(),['Fast on'],'initial palette must preserve Fast mode')
+    assert.deepEqual(chatLabels(),['Chat on'],'initial palette must preserve Chat mode')
     await new Promise(resolve=>setTimeout(resolve,26))
     assert.equal(Math.abs(fallback.pos_x)%176,0)
     assert.equal(Math.abs(fallback.pos_y)%176,0)
@@ -581,12 +613,12 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(JSON.parse(files.get('muse-outfit.json')).revision,revision)
     assert.equal(face.visible,false)
     assert.ok(shown().includes('Avatar updated'))
-    assert.deepEqual(fastLabels(),['Fast on'],'second palette must preserve Fast mode')
-    const activeColour=widgets.find(w=>w.visible && w.text==='Fast on').normal_color
+    assert.deepEqual(chatLabels(),['Chat on'],'second palette must preserve Chat mode')
+    const activeColour=widgets.find(w=>w.visible && w.text==='Chat on').normal_color
     assert.equal(activeColour,0x94ecff)
-    tap('Fast on')
-    assert.notEqual(widgets.find(w=>w.visible && w.text==='Fast off').normal_color,activeColour)
-    assert.deepEqual(fastLabels(),['Fast off'])
+    tap('Chat on')
+    assert.notEqual(widgets.find(w=>w.visible && w.text==='Chat off').normal_color,activeColour)
+    assert.deepEqual(chatLabels(),['Chat off'])
     const sheet=widgets.find(w=>w.src==='data://cached-muse-224-1.png')
     assert.equal(widgets.find(w=>w.text==='Speak').normal_color,0xff99aa)
     assert.ok(sheet)
@@ -605,8 +637,13 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     assert.equal(Math.abs(sheet.pos_y)%224,0)
     assert.ok(!shown().includes('Muse'))
     assert.ok(shown().includes('Avatar updated'))
+    ms+=11000
+    check()
+    await waitFor('Animations ready')
+    assert.equal(JSON.parse(files.get('muse-outfit.json')).motion.parent,revision)
     page.onDestroy()
     offline=true
+    recorders=0 // New page, one fresh recorder allowance.
     const previous=widgets.length
     assert.ok(files.has('cached-muse-224-1.png'))
     assert.equal(JSON.parse(files.get('muse-outfit.json')).path,'cached-muse-224-1.png')
@@ -614,18 +651,65 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     page.build()
     const restored=widgets.slice(previous)
     assert.ok(restored.length>5,'Page reinitialised')
-    assert.ok(restored.some(w=>w.visible && w.text==='Fast off'))
-    assert.ok(!restored.some(w=>w.visible && w.text==='Fast on'))
+    assert.ok(restored.some(w=>w.visible && w.text==='Chat off'))
+    assert.ok(!restored.some(w=>w.visible && w.text==='Chat on'))
     assert.ok(restored.some(w=>w.src==='data://cached-muse-224-1.png'),JSON.stringify(restored.map(w=>w.text || w.src)))
     checkForeground(restored.find(w=>w.src==='data://cached-muse-224-1.png'),restored)
     assert.equal(restored.find(w=>w.text==='Speak').normal_color,0xff99aa)
-    restored.find(w=>w.visible && w.text==='Fast off').click_func()
-    assert.equal(new Uint8Array(files.get('muse-fast.bin'))[0],1)
+    restored.find(w=>w.visible && w.text==='Chat off').click_func()
+    assert.equal(new Uint8Array(files.get('muse-chat.bin'))[0],1)
+    restored.find(w=>w.visible && w.text==='Speak').click_func()
+    await new Promise(resolve=>setTimeout(resolve,40))
+    assert.ok(restored.some(w=>w.visible && w.src==='data://cached-muse-motion-224-1.png' && w.pos_y<=-448))
     page.onDestroy()
     const again=widgets.length
     page.onInit()
     page.build()
-    assert.deepEqual(widgets.slice(again).filter(w=>w.visible && /^Fast /.test(w.text)).map(w=>w.text),['Fast on'])
+    assert.deepEqual(widgets.slice(again).filter(w=>w.visible && /^Chat /.test(w.text)).map(w=>w.text),['Chat on'])
+    assert.equal(alarmCount,1)
+    page.onDestroy()
+    app.onDestroy()
+    ms+=120000
+    woke=true
+    const voiceCount=turns, micCount=captures, original=download
+    // Fresh runtime for the closed-page wake. No timer APIs.
+    let cold
+    const background=environment({
+      Date:watchClock, __$$app$$__:{__globals__:{__scopedGlobals__:{}}},__$$module$$__:{id:2},
+      __$$R$$__:name=>name==='@zos/timer' ? {} : device[name] || {},
+      App:o=>{cold=o}, getApp:()=>({_options:cold}),AppService:o=>{service=o},
+      setTimeout:undefined,setInterval:undefined,clearTimeout:undefined,clearInterval:undefined
+    },device)
+    await background('app.js')
+    cold.onCreate()
+    await background('app-service/hourly.js')
+    await service.onInit()
+    assert.equal(JSON.parse(files.get('muse-wake.json')).stage,'handed')
+    service.onDestroy()
+    cold.onDestroy()
+    for(let i=0;i<40 && (!last || JSON.parse(last).stage!=='current');i++)
+      await new Promise(resolve=>setTimeout(resolve,5))
+    assert.equal(JSON.parse(last).stage,'current')
+    assert.equal(download,original)
+    assert.equal(turns,voiceCount)
+    assert.equal(captures,micCount)
+    ms+=60000
+    app.onCreate()
+    page.onInit()
+    const start=widgets.length
+    page.build()
+    await waitFor('Current 1m ago')
+    assert.ok(widgets.slice(start).some(w=>w.visible && w.text==='Current 1m ago'))
+    assert.equal(alarmCount,1)
+    const status=widgets.slice(start).find(w=>w.visible && w.text==='Current 1m ago')
+    status.touch[9]()
+    status.touch[9]()
+    assert.equal(status.text,'Exit now - 60s')
+    assert.equal(alarmCount,2)
+    assert.equal(alarmOptions.store,false)
+    assert.equal(alarmOptions.delay,60)
+    assert.equal(alarmOptions.repeat_type,0)
+    assert.equal(JSON.parse(files.get('muse-wake.json')).stage,'testing')
   } finally {
     page?.onDestroy?.()
     const face = widgets.find(w=>w.type===5)

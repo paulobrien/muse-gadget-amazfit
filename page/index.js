@@ -1,5 +1,6 @@
 import { VOICE_FILE, partFile } from '../lib/voice'
 import { create, id, codec } from '@zos/media'
+import { Vibrator, VIBRATOR_SCENE_SHORT_LIGHT } from '@zos/sensor'
 import { openSync, readSync, writeSync, closeSync, O_RDONLY, O_WRONLY, O_APPEND, renameSync, readdirSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE } from '../lib/session'
@@ -15,15 +16,15 @@ function size(path = FILE) {
 }
 
 // One watch-local setting. Leave it alone when clearing a recording or reply.
-const FAST_PREF='muse-fast.bin'
-function readFast() {
-  if (size(FAST_PREF)!==1) return undefined
-  const value=new Uint8Array(readFileSync({path:FAST_PREF}))[0]
+const CHAT_PREF='muse-chat.bin'
+function readChat() {
+  if (size(CHAT_PREF)!==1) return undefined
+  const value=new Uint8Array(readFileSync({path:CHAT_PREF}))[0]
   return value===1 ? true : value===0 ? false : undefined
 }
-function saveFast(enabled) {
-  writeFileSync({path:FAST_PREF,data:new Uint8Array([enabled ? 1 : 0]).buffer})
-  return readFast()===enabled
+function saveChat(enabled) {
+  writeFileSync({path:CHAT_PREF,data:new Uint8Array([enabled ? 1 : 0]).buffer})
+  return readChat()===enabled
 }
 
 function eraseFile(path) {
@@ -70,17 +71,24 @@ function awake(active) {
 }
 
 import TransferFile from '@zos/ble/TransferFile'
+import * as alarm from '@zos/alarm'
+import { marker, readJson, schedule, statusLine, testAlarm } from '../lib/hourly'
 import { watchPortrait } from '../lib/outfit'
 
 let session, render, stopSync
 Page(BasePage({
   build() {
-    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.testMic(), level => session.volume(level), () => session.toggleFast())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.speakAgain(), level => session.volume(level), () => session.toggleChat())
+    let vibrator
     session = createSession({
+      prompt() {
+        if (!vibrator) vibrator=new Vibrator()
+        vibrator.start({mode:VIBRATOR_SCENE_SHORT_LIGHT})
+      },
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
       opus: codec.OPUS,
-      size, erase, eraseReply, awake, readFast, saveFast,
+      size, erase, eraseReply, awake, readChat, saveChat,
       request: (data, options) => this.request(data, options),
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight'},{timeout:3000}).catch(()=>{}),
@@ -120,6 +128,33 @@ Page(BasePage({
       cancel: timer => clearInterval(timer)
     }, render)
     session.open()
+    const home=render
+    const app=getApp()._options
+    if (app.globalData) app.globalData.museOpen=true
+    const scheduled=schedule(alarm)
+    home.syncStatus(scheduled)
+    let testing=false
+    home.onSyncTest(()=>{
+      if (render!==home || !home.idle || testing) return
+      const label=testAlarm(alarm)
+      testing=true
+      home.syncStatus(label)
+      if (label==='Exit now - 60s') {
+        try {
+          writeFileSync({path:marker,data:JSON.stringify({at:Date.now(),stage:'testing'}),options:{encoding:'utf8'}})
+        } catch (_) {}
+      }
+    })
+    if (scheduled==='Hourly set') {
+      let local
+      try { local=readJson({readFileSync},marker) } catch (_) {}
+      const show=remote=>{
+        const label=statusLine(local,remote,Date.now())
+        if (label && !testing && render===home) home.syncStatus(label)
+      }
+      show()
+      try { this.request({op:'hourlyStatus'},{timeout:3000}).then(show).catch(()=>{}) } catch (_) {}
+    }
     let inbox, event
     try {
       const files = new TransferFile()
@@ -128,7 +163,8 @@ Page(BasePage({
     } catch (_) { /* Cached artwork still works without a Bluetooth inbox. */ }
     try {
       stopSync = watchPortrait({
-        size,now:()=>Date.now(),idle:()=>render.idle,awake,status:render.avatarStatus,
+        size,now:()=>Date.now(),idle:()=>render.idle,awake,status:render.avatarStatus,quick:true,
+        receipt:(part,action)=>this.request({op:'avatarReceipt',part,action},{timeout:3000}).catch(()=>{}),
         read:path=>readFileSync({path,options:{encoding:'utf8'}}),
         write:(path,data)=>writeFileSync({path,data,options:{encoding:'utf8'}}),
         keep:(oldPath,newPath,length)=>{
@@ -139,18 +175,21 @@ Page(BasePage({
           }
           return oldPath
         },
-        palette:render.palette,
+        palette:render.palette,motion:render.motion,extra:render.extra,
         request:data=>this.request(data,{timeout:5000}),
         every:(fn,ms)=>setInterval(fn,ms),cancel:id=>clearInterval(id),
         listen:fn=>inbox.on(event,fn),unlisten:fn=>inbox.off(event,fn),
-        next:()=>inbox.getNextFile(),display:(src,edge)=>render.display(src,edge)
+        next:()=>inbox.getNextFile(),display:render.display
       })
     } catch (_) { render.avatarStatus('Avatar unavailable') }
   },
   onDestroy() {
+    const app=getApp()._options
+    if (app.globalData) app.globalData.museOpen=false
     if (stopSync) stopSync()
     stopSync=null
     if (session) session.close()
     if (render) render.close()
+    render=null
   }
 }))

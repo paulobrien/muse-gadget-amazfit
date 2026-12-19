@@ -1,5 +1,5 @@
 import { converted, loadSheet, storeSheet } from './sheets.js'
-import { TurnHistory } from './history.js'
+import { TurnHistory, avatarClientActions } from './history.js'
 import { Container, getContainer } from '@cloudflare/containers'
 import { DurableObject } from 'cloudflare:workers'
 import { random, digest, vault } from './vault.js'
@@ -21,8 +21,8 @@ const inputSpeed = 64
 // The adaptive flag identifies clients that support relay-selected rates.
 const replyKbps = 10
 const maxQuestion = 288 * 1024 / 3 * 4 // base64 bytes
-const appPaths = ['/timing','/status','/turn','/result','/avatar','/portrait']
-const adminPaths = ['/admin/metrics','/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
+const appPaths = ['/avatar-event','/conversation','/timing','/status','/turn','/result','/avatar','/portrait']
+const adminPaths = ['/admin/setup','/admin/avatar-history','/admin/metrics','/admin/pair','/admin/phone','/admin/check','/admin/test','/admin/probe']
 const busy = () => send({error:'Busy'},409)
 
 export default {
@@ -85,6 +85,13 @@ export class Room extends DurableObject {
     if (!this.history) this.history=new TurnHistory(this.ctx.storage)
     return this.history
   }
+  trace(origin,screen,part,action,details) {
+    try {
+      const history=this.metrics()
+      history.avatar(origin,screen,part,action,details)
+      this.ctx.waitUntil(history.schedule().catch(()=>{}))
+    } catch { /* a logging failure must never block a sync */ }
+  }
   async alarm() {
     const history=this.metrics()
     history.prune()
@@ -94,6 +101,12 @@ export class Room extends DurableObject {
     const path = pathOf(req)
     const store = this.ctx.storage
     const current = await store.get('device')
+    if (path === '/admin/avatar-history') {
+      const history=this.metrics()
+      const report=history.avatars()
+      await history.schedule()
+      return send(report)
+    }
     if (path === '/admin/metrics') {
       const history=this.metrics()
       const report=history.list()
@@ -104,7 +117,9 @@ export class Room extends DurableObject {
     if (path === '/admin/check') {
       const phone = await store.get('phone')
       // The short code becomes a full hash only when the approved phone reconnects.
-      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),last:this.last})
+      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),last:this.last,
+        setupProfile:this.env?.SETUP_PROFILE==='bip-max'?'bip-max':'active',avatarProtocol:2,lastKnownChecks:true,retryTimers:true,active:!!(this.lock || this.job?.expires>Date.now() || this.chat?.until>Date.now() ||
+          this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
     }
     if (path === '/admin/probe') {
       if (!current || this.lock) return busy()
@@ -112,26 +127,28 @@ export class Room extends DurableObject {
       try {
         const options = await req.json()
         if (options.reload) {
+          if (this.chat?.until>Date.now()) return busy()
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 24) {
+          if ((await this.engine({health:true})).version !== 33) {
             await engine.destroy()
             return send({status:'restarting'})
           }
         }
         if (options.streamTest===true && options.early===true) {
-          let head=0,ms=0,seals=0,next=0
+          let head=0,ms=0,seals=0,next=0,firstBatchMs
           const accept=part=>{
             if (!part.growing || !part.audio || part.part!==next++) throw Error('Synthetic reply order')
+            if (next===1) firstBatchMs=part.ms
             ms+=part.ms
             if (part.seal?.bytes && Number.isInteger(part.seal.crc)) {
               if (!seals++) head=ms
             }
           }
-          const last=await this.engine({stream:true,streamTest:true,early:true,replyKbps},accept)
+          const last=await this.engine({stream:true,streamTest:true,early:true,multi:options.multi===true,replyKbps},accept)
           accept(last)
-          return send({closedFiles:seals,headMs:head,totalMs:ms,replyKbps:last.replyKbps})
+          return send({closedFiles:seals,headMs:head,totalMs:ms,replyKbps:last.replyKbps,...(options.multi===true ? {firstBatchMs} : {})})
         }
         if (options.streamTest===true) {
           let first, firstMs
@@ -144,13 +161,46 @@ export class Room extends DurableObject {
           return send({stream:!!first && last.part===1 && !!last.audio, growing:last.growing===true,
             firstMs,finalMs:last.ms,replyKbps:last.replyKbps,leadMs:first ? Date.now()-first : 0})
         }
+        if (options.seedPortrait) {
+          // One-time migration for an existing private cache. No overwrite,
+          // no object listing, no artwork or private identifiers in replies.
+          if (this.refresh || this.largeRefresh || this.motionRefresh) return busy()
+          const {idle,motion}=options.seedPortrait
+          if (![idle,motion].every(id=>typeof id==='string' && keyPattern.test(id)) || idle===motion) return reject()
+          if (await store.get('lastPortrait')) return send({seeded:false})
+          for (const id of [idle,motion]) {
+            if (!await loadSheet(this.env.PACKS,id,224)) return reject()
+          }
+          const owner=await this.portraitOwner(current)
+          await store.put('lastPortrait',{owner,idle,motion})
+          return send({seeded:true})
+        }
+        if (options.motion===true) {
+          // An authenticated diagnostic can warm the paired poses even if
+          // the idle asset has not been published or converted yet.
+          const info={}
+          const extra=options.extra===true
+          const id=await this.updateMotion(current,null,info,true,extra)
+          const sheet=extra ? this.extraPicture : this.motionPicture
+          return send({ready:!!id,bytes:id ? sheet.data.byteLength : 0,...info})
+        }
         if (options.avatar === true) {
           // Exercise the same lookup and conversion without exposing the revision or image.
           const diagnostic = {avatar:'identity unavailable'}
           const edge = options.edge===224 ? 224 : 176
           const id = await this.updatePicture(current,null,diagnostic,edge,options.fresh===true,options.storedOnly===true)
           const pic = edge===224 ? this.largePicture : this.picture
-          return send(id && pic?.id===id ? {avatar:'ready',bytes:pic.data.byteLength,source:diagnostic.source,saved:diagnostic.saved,
+          if (options.outfitInfo===true && edge===224) {
+            const details=await this.outfitInfo(id)
+            return send({ready:!!id,identified:!!details.outfit,lastKnown:!!diagnostic.lastKnown,breathing:details.breathing,
+              motionMask:details.motionMask,extraMask:details.extraMask})
+          }
+          if (options.preview===true && edge===224 && id && pic?.id===id) {
+            const preview=await this.previewFor(pic)
+            return send({ready:!!preview,bytes:preview?.data.byteLength || 0,fullBytes:pic.data.byteLength,
+              width:preview ? 224 : 0,source:diagnostic.source})
+          }
+          return send(id && pic?.id===id ? {avatar:'ready',wake:diagnostic.wake,bytes:pic.data.byteLength,source:diagnostic.source,saved:diagnostic.saved,
             ...(edge===224 ? {edge,feather:pic.feather,sides:pic.sides,sideFrames:pic.sideFrames} : {}),
             ...(pic.sourceWidth ? {sourceWidth:pic.sourceWidth,sourceHeight:pic.sourceHeight} : {}),
             ...(options.theme ? {theme:!!pic.palette} : {})} : diagnostic)
@@ -165,8 +215,34 @@ export class Room extends DurableObject {
       return send({inputSpeed,codec:answer.error === 'Clip format',engineVersion:(await this.engine({health:true})).version})
     }
     const body = path === '/portrait' ? {} : await req.json()
+    const lab=this.env?.SETUP_PROFILE==='bip-max'
+    if (path==='/admin/setup') {
+      // Only a local administrator opens a five-minute comparison window.
+      // The first candidate is pinned until it is accepted or dismissed.
+      if (!lab) return reject()
+      const existing=await store.get('phone')
+      if (existing || this.lock) return busy()
+      if (body.step==='open') {
+        this.setup={id:random(),until:Date.now()+300000}
+        return send({id:this.setup.id})
+      }
+      const window=this.setup
+      if (!window || body.id!==window.id || Date.now()>=window.until) return reject()
+      if (body.step==='close') { this.setup=null;return send({ok:true}) }
+      const code=window.phone?.slice(0,12)
+      if (body.step==='poll') return send({code})
+      if (body.step!=='approve' || !code || code!==body.code) return reject()
+      this.setup=null
+      this.lock=true
+      try {
+        await store.put('phone',window.phone)
+        return send({ok:true})
+      } finally { this.lock=false }
+    }
     if (path === '/admin/phone') {
+      if (lab) return reject()
       if (!codePattern.test(body.code) || this.lock) return busy()
+      if (this.chat) this.endChat(this.chat.id)
       this.job = null
       await store.put('phone',body.code)
       return send({ok:true})
@@ -185,6 +261,13 @@ export class Room extends DurableObject {
     const fingerprint = await digest(token(req))
     const code = fingerprint.slice(0,12)
     const allowed = await store.get('phone')
+    if (path === '/conversation') {
+      if (!current || allowed!==fingerprint || !this.chat || this.chat.user!==fingerprint ||
+          this.chat.id!==body.id || !['ready','speak','done'].includes(body.action)) return reject()
+      if (body.action==='done') this.chat=null
+      const status=await this.engine({chatKey:body.id,chatControl:body.action})
+      return send({ok:status.ok===true})
+    }
     if (path === '/timing') {
       // The current phone can only complete its own most recently delivered
       // result once. The association lives in memory and never enters SQL.
@@ -195,24 +278,73 @@ export class Room extends DurableObject {
       if (ok) this.receipt=null
       return send({ok})
     }
+    if (path === '/avatar-event') {
+      if (!current || allowed!==fingerprint) return reject()
+      if (!avatarClientActions.includes(body.action)) return reject()
+      this.trace(body.origin,body.screen,body.part,body.action,body)
+      return send({ok:true})
+    }
     if (path === '/avatar' || path === '/portrait') {
       // Never authorise an image from a short link code. The client cannot choose an R2 key.
       if (!current || allowed !== fingerprint) return reject()
       if (path === '/portrait') {
         const revision = req.headers.get('X-Muse-Revision')
-        const pic = [this.picture,this.largePicture].find(item=>item && item.id===revision)
-        if (!pic || pic.expires <= Date.now()) return reject()
+        const pic = [this.picture,this.largePicture,this.previewPicture,this.motionPicture,this.extraPicture].find(item=>item && item.id===revision)
+        const valid=pic && pic.expires>Date.now()
+        const part=!pic ? null : pic===this.previewPicture ? 'preview' : pic===this.motionPicture ? 'motion' :
+          pic===this.extraPicture ? 'extra' : 'muse'
+        this.trace(req.headers.get('X-Muse-Origin'),req.headers.get('X-Muse-Screen'),part,
+          valid ? 'download' : 'expired',valid ? {bytes:pic.data.byteLength} : {})
+        if (!valid) return reject()
         return new Response(pic.data, {headers:{'content-type':'image/png','cache-control':'private, no-store'}})
       }
-      if (this.lock) return busy()
+      const part=body.motion===true ? (body.extra===true ? 'extra' : 'motion') : 'muse'
+      const log=action=>this.trace(body.origin,body.screen,part,action)
+      log('lookup')
+      if (this.lock) { log('busy'); return busy() }
+      if (body.motion===true) {
+        if (!keyPattern.test(body.parent) || this.motionRefresh) { log('busy'); return busy() }
+        const extra=body.extra===true, info={}
+        this.motionRefresh=this.updateMotion(current,body.parent,info,false,extra).finally(()=>{ this.motionRefresh=null })
+        const revision=await this.motionRefresh
+        if (await store.get('phone') !== fingerprint) return reject()
+        log(revision ? 'ready' : 'pending')
+        return send({revision,motion:true,edge:224,...(extra ? {extra:true,mask:info.motionMask} : {})})
+      }
       const edge = body.edge===224 ? 224 : 176
       const pending = edge===224 ? 'largeRefresh' : 'refresh'
-      if (!this[pending]) this[pending] = this.updatePicture(current,body.revision,{},edge,false,false,body.theme===true)
-        .finally(()=>{ this[pending]=null })
-      const id = await this[pending]
+      if (!this[pending]) {
+        const info={}
+        this[pending]=this.updatePicture(current,body.revision,info,edge,false,false,body.theme===true)
+          .then(id=>({id,lastKnown:!!info.lastKnown})).finally(()=>{ this[pending]=null })
+      }
+      const {id,lastKnown}=await this[pending]
       const pic = edge===224 ? this.largePicture : this.picture
       if (await store.get('phone') !== fingerprint) return reject()
-      return send({revision:id,edge:edge===224 ? edge : undefined,palette:body.theme===true && pic?.id===id ? pic.palette : undefined})
+      let extra
+      if (body.extras===true && edge===224 && id) {
+        const saved=await store.get('lastPortrait')
+        if (saved && [saved.idle,saved.pack,saved.still].includes(id) && keyPattern.test(saved.extra)) extra=saved.extra
+      }
+      let preview
+      if (body.preview===true && edge===224 && id && pic?.id===id &&
+          (id!==body.revision || body.test===true)) {
+        preview=(await this.previewFor(pic))?.id
+        if (await store.get('phone') !== fingerprint) return reject()
+      }
+      const details=body.outfitInfo===true && edge===224 ? await this.outfitInfo(id) : {}
+      if (body.outfitInfo===true && lastKnown) details.lastKnown=true
+      if (await store.get('phone')!==fingerprint) return reject()
+      log(!id ? 'pending' : preview ? 'previewReady' : id===body.revision ? 'current' : 'ready')
+      return send({revision:id,extra,preview,...details,edge:edge===224 ? edge : undefined,palette:body.theme===true && pic?.id===id ? pic.palette : undefined})
+    }
+    if (lab && path==='/status' && body.setup===true) {
+      if (allowed===fingerprint) return send({step:current?'ready':'muse'})
+      if (allowed) return send({step:'other'})
+      const window=this.setup
+      if (!window || Date.now()>=window.until) return send({step:'computer'})
+      if (!window.phone) window.phone=fingerprint
+      return window.phone===fingerprint ? send({step:'compare',code}) : send({step:'other'})
     }
     if (allowed !== fingerprint && allowed !== code) return send({code})
     if (allowed === code) await store.put('phone',fingerprint)
@@ -240,6 +372,7 @@ export class Room extends DurableObject {
         job.progress.cancelMs=Date.now()-job.startedAt
         job.clips.length=0
         clearTimeout(job.expiry)
+        if (job.chat) this.endChat(job.id)
         if (job.abort) job.abort()
         if (job.wake) job.wake()
         return send({cancelled:true})
@@ -276,7 +409,7 @@ export class Room extends DurableObject {
       }
       this.job = null
       clearTimeout(job.expiry)
-      if (job.seq && job.result.audio) {
+      if (job.seq && (job.result.audio || job.result.finished)) {
         this.receipt={user:fingerprint,job:job.id,seq:job.seq,until:Date.now()+180000,
           servedMs:Date.now()-job.startedAt}
       }
@@ -285,31 +418,256 @@ export class Room extends DurableObject {
     if (path !== '/turn' || this.lock || (this.job && this.job.expires > Date.now())) return busy()
     if (typeof body.audio !== 'string' || !body.audio || body.audio.length > maxQuestion) return send({error:'Clip size'})
     this.lock = true
-    const job = this.job = {id:random(),user:fingerprint,startedAt:Date.now(),expires:Date.now()+150000,
+    const chat=body.chat===true && body.early===true && body.multi===true &&
+      body.stream===true && body.continuous===true && body.growing===true
+    if (body.previous!=null && (!chat || !this.chat || this.chat.user!==fingerprint ||
+        this.chat.id!==body.previous || this.chat.until<=Date.now())) {
+      this.lock=false
+      return send({error:'Chat ended'})
+    }
+    if (!body.previous && this.chat) this.endChat(this.chat.id)
+    const job = this.job = {id:random(),user:fingerprint,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
       adaptive:body.adaptive===true,
+      multi:body.multi===true && body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
       progress:{publishedMs:0,returnedMs:0,publishedParts:0,polls:0,emptyPolls:0},
       clips:[], queued:0, next:0}
     if (job.stream) job.changed=new Promise(resolve=>{job.wake=resolve})
+    if (chat) this.chat={id:job.id,user:fingerprint,until:Date.now()+300000}
     job.pending = this.run(job,current,body.audio)
     this.ctx.waitUntil(job.pending)
-    return send({id:job.id})
+    return send({id:job.id,...(chat?{chat:true}:{})})
+  }
+
+  endChat(id) {
+    if (this.chat?.id!==id) return
+    this.chat=null
+    this.ctx.waitUntil(this.engine({chatKey:id,chatControl:'done'}).catch(()=>{}))
+  }
+
+  async wakePortrait(current) {
+    // This room has one immutable pairing. Persist only the rate limit, so
+    // a sleeping container or a cold Worker cannot clear a Muse backoff.
+    const store=this.ctx.storage
+    const hold=await store.get('portraitWake')
+    if (hold?.until>Date.now()) return 'cooldown'
+    await store.put('portraitWake',{until:Date.now()+30000,backoff:hold?.backoff || 0})
+    const {wakeStatus:status,retryAfter}=await this.invoke(current,{portrait:true,wakePortrait:true})
+    const accepted=status>=200 && status<300
+    const refused=[401,403,404].includes(status)
+    let backoff=accepted || refused ? 0 : hold?.backoff || 0
+    let wait=refused ? 600 : 30
+    if (status===429 || status===503) {
+      backoff=Math.min(3600,(backoff || 30)*2)
+      wait=Number.isFinite(retryAfter) ? Math.max(30,retryAfter) : backoff
+    }
+    await store.put('portraitWake',{until:Date.now()+wait*1000,backoff})
+    if (!accepted) return refused ? 'refused' : wait>30 ? 'limited' : 'unavailable'
+    await new Promise(resolve=>setTimeout(resolve,3500))
+    return 'accepted'
+  }
+
+  async portraitKey(current,info,allowWake=true,assets={}) {
+    let result=await this.invoke(current,{portrait:true})
+    if (result.reason==='unreachable' && allowWake) {
+      if (!this.wakingPortrait) {
+        this.wakingPortrait=this.wakePortrait(current).finally(()=>{ this.wakingPortrait=null })
+      }
+      info.wake=await this.wakingPortrait
+      if (info.wake==='accepted') result=await this.invoke(current,{portrait:true})
+    }
+    if (!keyPattern.test(result.key)) {
+      if (result.reason==='unreachable') info.avatar='Muse unreachable'
+      if (result.reason==='lookup') info.avatar='lookup unavailable'
+      return null
+    }
+    assets.hasIdle=result.hasIdle
+    assets.mask=result.motionMask
+    assets.extraMask=Number.isInteger(result.extraMask) && result.extraMask>0 && result.extraMask<=7 ? result.extraMask : 0
+    return result.key
+  }
+
+  async portraitOwner(current) {
+    const device=await vault(this.env.VAULT,null,current)
+    return digest(JSON.stringify(['portrait-v1',device.node_id,device.vm_id]))
+  }
+
+  // Only the authenticated current sheet can carry this pairing-scoped
+  // identity. A still, a movie and partial pose sets name the same outfit.
+  async outfitInfo(id) {
+    if (!keyPattern.test(id)) return {}
+    const saved=await this.ctx.storage.get('lastPortrait')
+    if (!saved || !keyPattern.test(saved.outfit) ||
+        ![saved.idle,saved.still,saved.pack].includes(id)) return {}
+    return {outfit:saved.outfit,breathing:id===saved.still,motionRevision:saved.motion,
+      motionMask:saved.mask,extraMask:saved.extraMask}
+  }
+
+  portraitSequence=0
+  lastConfirmed=0
+  async watchOutfit(current,info,liveOnly=false,storedOnly=false) {
+    const sequence=++this.portraitSequence
+    const assets={}
+    const key=await this.portraitKey(current,info,!storedOnly,assets)
+    const store=this.ctx.storage
+    if (!key) {
+      // Only the transport failure after a successful device/VM lease
+      // check qualifies. Never trust a revision supplied by the phone.
+      if (liveOnly || storedOnly || info.avatar!=='Muse unreachable') return null
+      const saved=await store.get('lastPortrait')
+      if (!saved || saved.owner!==await this.portraitOwner(current) ||
+          !keyPattern.test(saved.idle) || !keyPattern.test(saved.motion)) return null
+      info.lastKnown=true
+      return {idle:saved.idle,motion:saved.motion,pack:saved.pack,still:saved.still,mask:saved.mask,extra:saved.extra,extraMask:saved.extraMask}
+    }
+    // Old clients stop asking for poses once installed. A single published
+    // pose has its own revision so the complete pair upgrades automatically.
+    const {mask,extraMask}=assets
+    const extra=extraMask ? await digest('watch-extra-v1/'+key+'/'+extraMask) : null
+    const variant=mask===1 || mask===2 ? key+'/pose-'+mask : key
+    const [idle,motion,pack,still]=await Promise.all([digest('watch-sheet-v4-muse-224/'+variant),
+      digest('watch-motion-v1/'+variant),digest('watch-sheet-v4-pack-224/'+variant),
+      digest('watch-breath-v1/'+variant)])
+    if (!storedOnly) {
+      const owner=await this.portraitOwner(current)
+      const outfit=await digest('watch-outfit-v1/'+owner+'/'+key)
+      const saved=await store.get('lastPortrait')
+      // Remember the identity before conversion, even if its new sheet is
+      // pending. A slower earlier lookup must not restore an old outfit.
+      if (sequence<this.lastConfirmed) return null
+      this.lastConfirmed=sequence
+      if (saved?.owner!==owner || saved.outfit!==outfit || saved.idle!==idle || saved.motion!==motion || saved.pack!==pack ||
+          saved.still!==still || saved.mask!==mask || saved.extra!==extra)
+        await store.put('lastPortrait',{owner,outfit,idle,motion,pack,still,mask,extra,extraMask})
+    }
+    return {key,idle,motion,pack,still,extra,...assets}
+  }
+
+  async updateMotion(current,parent,info={},admin=false,extra=false) {
+    let outfit=await this.watchOutfit(current,info)
+    if (!outfit || (!admin && (!keyPattern.test(parent) ||
+        ![outfit.idle,outfit.pack,outfit.still].includes(parent)))) return null
+    if (extra) {
+      if (!outfit.extraMask || !keyPattern.test(outfit.extra)) { info.missing=true; return null }
+      outfit={...outfit,mask:outfit.extraMask,motion:outfit.extra,extras:true}
+    }
+    if (outfit.mask===0) { info.missing=true; return null }
+    if (outfit.mask!=null) info.motionMask=outfit.mask
+    const id=outfit.motion
+    const sheet=this.poseDownload?.id===id ? await this.poseDownload.work :
+      await this.motionAssets(current,outfit,info)
+    if (!sheet) return null
+    this[extra ? 'extraPicture' : 'motionPicture']={...sheet,id,expires:Date.now()+600000}
+    return id
+  }
+
+  async motionAssets(current,outfit,info) {
+    const {key,motion:id}=outfit
+    const bucket=this.env.PACKS
+    let sheet=await loadSheet(bucket,id,224)
+    if (sheet) {
+      info.source=key ? 'R2' : 'Last known'
+      delete info.avatar
+    } else {
+      if (!key) return null
+      const result=await this.invoke(current,{portrait:true,edge:224,idleKey:key,motion:true,...(outfit.extras ? {extra:true} : {})})
+      sheet=converted(224,result)
+      if (!sheet) {
+        info.missing=result?.error==='No motion clips'
+        return null
+      }
+      if (result.motionMask!=null && result.motionMask!==outfit.mask) {
+        // A reference appeared/disappeared or one download failed. Do not
+        // permanently install a partial response as the complete pair.
+        info.incomplete=true
+        return null
+      }
+      info.source='Muse'
+      info.saved=await storeSheet(bucket,id,sheet)
+    }
+    return sheet
+  }
+
+  // Download independently while the phone handles the new outfit.
+  // Only an authenticated request with a verified parent can publish a file.
+  preparePoses(current,outfit) {
+    if (!outfit.mask || this.lock || this.motionRefresh || this.poseDownload ||
+        (this.motionPicture?.id===outfit.motion && this.motionPicture.expires>Date.now())) return
+    const pending={id:outfit.motion}
+    this.poseDownload=pending
+    pending.work=this.motionAssets(current,outfit,{}).catch(()=>null)
+      .finally(()=>{this.poseDownload=null})
+    this.ctx.waitUntil(pending.work)
+  }
+
+  async breathingPicture(current,outfit,diagnostic,fresh,storedOnly) {
+    const {key,still:id}=outfit
+    if (!keyPattern.test(id)) return null
+    const previous=this.largePicture
+    const bucket=this.env.PACKS
+    let sheet=!fresh && !storedOnly && previous?.id===id && previous.expires>Date.now()
+      ? previous : null
+    if (!sheet && (!fresh || storedOnly)) sheet=await loadSheet(bucket,id,224)
+    if (sheet) diagnostic.source=key ? 'Breathing cache' : 'Last known still'
+    else {
+      if (!key || storedOnly) return null
+      const result=await this.invoke(current,{portrait:true,edge:224,idleKey:key,still:true})
+      sheet=converted(224,result)
+      if (!sheet) {
+        diagnostic.avatar=result?.error==='Outfit changed' ? 'revision changed' :
+          result?.error==='Invalid portrait' ? 'invalid still' : 'still unavailable'
+        return null
+      }
+      diagnostic.source='Breathing still'
+      diagnostic.saved=await storeSheet(bucket,id,sheet)
+    }
+    if (sheet!==previous) this.publishPicture('largePicture',sheet,id)
+    return id
+  }
+
+  async previewFor(pic) {
+    // Derived privately from this exact sheet. A preview failure leaves the
+    // normal download usable, including on mixed-version rollouts.
+    try {
+      const id=await digest('watch-preview-224-v1/'+pic.id)
+      if (this.previewPicture?.id===id && this.previewPicture.expires>Date.now())
+        return this.previewPicture
+      const bucket=this.env.PACKS
+      let sheet=await loadSheet(bucket,id,'preview')
+      if (!sheet) {
+        let raw=''
+        for (let i=0;i<pic.data.length;i+=8192) raw+=String.fromCharCode(...pic.data.subarray(i,i+8192))
+        sheet=converted('preview',await this.engine({previewFrame:btoa(raw)}))
+        if (!sheet) return null
+        await storeSheet(bucket,id,sheet)
+      }
+      this.publishPicture('previewPicture',sheet,id)
+      return this.previewPicture
+    } catch { return null }
+  }
+
+  publishPicture(slot,sheet,id) {
+    const picture={...sheet,id,expires:Date.now()+300000}
+    this[slot]=picture
+    setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
   }
 
   async updatePicture(current, installed, diagnostic={}, edge=176, fresh=false, storedOnly=false, theme=false) {
     const slot = edge===224 ? 'largePicture' : 'picture'
-    // Only the paired identity may choose a cache key. Neither a phone
-    // revision nor an object listing can select an outfit.
-    const {key} = await this.invoke(current,{portrait:true})
-    if (!keyPattern.test(key)) return null
-    const direct = await digest('watch-sheet-v4-muse-'+edge+'/'+key)
-    const fallback = await digest('watch-sheet-v4-pack-'+edge+'/'+key)
+    // The linked watch uses 224px. Legacy sheets still require a live identity.
+    const outfit=edge===224 ? await this.watchOutfit(current,diagnostic,fresh,storedOnly) : null
+    const key=edge===224 ? outfit?.key : await this.portraitKey(current,diagnostic,!storedOnly)
+    if (!key && !outfit) return null
+    const direct=outfit?.idle || await digest('watch-sheet-v4-muse-'+edge+'/'+key)
+    const fallback=outfit ? outfit.pack : await digest('watch-sheet-v4-pack-'+edge+'/'+key)
+    if (outfit?.key && !fresh && !storedOnly && installed!==direct && installed!==fallback &&
+        installed!==outfit.still) this.preparePoses(current,outfit)
     const bucket = this.env.PACKS
     let id = direct
     const previous=this[slot]
-    if (!fresh && !storedOnly) {
+    if (key && !fresh && !storedOnly) {
       if (!theme && installed===direct) return direct
       if (previous?.id===direct && previous.expires>Date.now()) {
         diagnostic.source='memory'
@@ -317,8 +675,19 @@ export class Room extends DurableObject {
       }
     }
     let sheet = fresh && !storedOnly ? null : await loadSheet(bucket,direct,edge)
-    if (sheet) diagnostic.source='R2'
-    else if (storedOnly) {
+    if (!key) {
+      if (!sheet && installed!==direct && keyPattern.test(fallback)) {
+        id=fallback
+        sheet=await loadSheet(bucket,id,edge)
+      }
+      if (!sheet) return installed===direct || installed===fallback ? null :
+        this.breathingPicture(current,outfit,diagnostic,false,true)
+      diagnostic.source='Last known'
+    } else if (sheet) diagnostic.source='R2'
+    else if (outfit?.hasIdle===false && installed!==direct && installed!==fallback) {
+      if (storedOnly) diagnostic.avatar='cache miss'
+      return this.breathingPicture(current,outfit,diagnostic,fresh,storedOnly)
+    } else if (storedOnly) {
       diagnostic.avatar='cache miss'
       return null
     } else {
@@ -337,7 +706,9 @@ export class Room extends DurableObject {
       } else {
         // A direct sheet already delivered to this watch must never be
         // replaced by a lower-resolution copy during a transient outage.
-        if (result?.error==='No idle clip') diagnostic.avatar='Muse rendering'
+        if (result?.error==='No idle clip') diagnostic.avatar='idle clip unavailable'
+        if (result?.error==='Identity unavailable') diagnostic.avatar='identity recheck failed'
+        if (result?.error==='Invalid idle reference') diagnostic.avatar='invalid idle reference'
         if (result?.error==='Clip unavailable') diagnostic.avatar='download unavailable'
         if (result?.error==='Portrait timeout') diagnostic.avatar='conversion timed out'
         if (result?.error==='Invalid portrait') diagnostic.avatar='invalid clip'
@@ -348,7 +719,13 @@ export class Room extends DurableObject {
           return fallback
         }
         const file = await bucket.get('v1/idle/v2/'+key+'/clip-0.mav')
-        if (!file || file.size>1048576) { await file?.body?.cancel(); return null }
+        if (!file || file.size>1048576) {
+          await file?.body?.cancel()
+          if (outfit?.hasIdle===true && installed!==fallback && !fresh &&
+              ['No idle clip','Clip unavailable','Invalid portrait','Portrait timeout'].includes(result?.error))
+            return this.breathingPicture(current,outfit,diagnostic,false,false)
+          return null
+        }
         const data = new Uint8Array(await file.arrayBuffer())
         let raw=''
         for(let i=0;i<data.length;i+=8192) raw+=String.fromCharCode(...data.subarray(i,i+8192))
@@ -362,9 +739,7 @@ export class Room extends DurableObject {
         diagnostic.source='ESP32'
       }
     }
-    const picture = {...sheet,id,expires:Date.now()+300000}
-    this[slot]=picture
-    setTimeout(()=>{ if (this[slot]===picture) this[slot]=null },300000)
+    this.publishPicture(slot,sheet,id)
     return id
   }
 
@@ -396,15 +771,41 @@ export class Room extends DurableObject {
     }
   }
 
+  async renewAccess(stale,legacy) {
+    const store=this.ctx.storage
+    const latest=await vault(this.env.VAULT,null,await store.get('device'))
+    if (latest.node_id!==stale.node_id || latest.vm_id!==stale.vm_id) return {error:'Pairing changed'}
+    // A delayed 401 may be for the previous login. Do not spend the
+    // replacement refresh token a second time.
+    if (latest.access_token!==stale.access_token || latest.refresh_token!==stale.refresh_token)
+      return {device:latest}
+    // A v29 container can already have rotated the token during rollout.
+    const answer=legacy || await this.engine({device:latest,renewOnly:true})
+    const {access_token,refresh_token}=answer.rotate || {}
+    if (![access_token,refresh_token].every(v=>typeof v==='string' && v.length))
+      return {error:answer.error==='Pair Muse again' ? answer.error : 'Refresh failed'}
+    const device={...latest,access_token,refresh_token}
+    await store.put('device',await vault(this.env.VAULT,device))
+    return {device}
+  }
+
   async invoke(current,args,onClip,job) {
-    const device = await vault(this.env.VAULT,null,current)
-    let result = await this.engine({...args,device},onClip,job)
-    if (result.rotate) {
-      Object.assign(device,result.rotate)
-      await this.ctx.storage.put('device',await vault(this.env.VAULT,device))
-      result = await this.engine({...args,device},onClip,job)
+    const device=await vault(this.env.VAULT,null,current)
+    const result=await this.engine({...args,device},onClip,job)
+    if (!result.renew && !result.rotate) return result
+    // A renewal is independent of an individual phone disconnect. No audio
+    // is admitted before the lease check, so this lookup can be retried once.
+    if (!this.renewing) {
+      this.renewing=this.renewAccess(device,result.rotate ? result : null)
+        .finally(()=>{this.renewing=null})
     }
-    return result
+    const next=await this.renewing
+    if (!next.device) return {error:next.error,reason:'lookup'}
+    if (device.node_id!==next.device.node_id || device.vm_id!==next.device.vm_id)
+      return {error:'Pairing changed',reason:'lookup'}
+    if (job && (this.job!==job || job.cancelled)) return {error:'Reply interrupted'}
+    const retry=await this.engine({...args,device:next.device},onClip,job)
+    return retry.renew || retry.rotate ? {error:'Refresh failed',reason:'lookup'} : retry
   }
 
   expire(job) {
@@ -417,16 +818,17 @@ export class Room extends DurableObject {
 
   async run(job,current,audio) {
     try {
-      let count=0, ms=0, encoded=0, firstClipMs, growing, seals=0
+      let count=0, ms=0, encoded=0, firstClipMs, growing, seals=0, closed=false
       const check=part=>{
         if (!count) growing=part.growing===true
         if ((growing && !job.growing) || growing!==(part.growing===true)) throw Error('Invalid stream mode')
         if (part.part!==count || typeof part.audio!=='string' || !part.audio ||
             part.audio.length>131072 || !(part.ms>0 && part.ms<=16000)) throw Error('Invalid voice clip')
+        closed=part.seal?.response===true
         if (part.seal) {
           const {bytes,crc}=part.seal
           if (!job.early || !growing || !Number.isSafeInteger(bytes) || bytes<9 || bytes>0xffffffff ||
-              !Number.isInteger(crc) || crc<0 || crc>0xffffffff || ++seals>2) throw Error('Invalid seal')
+              !Number.isInteger(crc) || crc<0 || crc>0xffffffff || (closed && !job.multi) || (!job.multi && ++seals>2)) throw Error('Invalid seal')
         }
         ms+=part.ms
         encoded+=part.audio.length
@@ -441,25 +843,43 @@ export class Room extends DurableObject {
         // Keep scalar progress even if abort discards the engine's final metrics.
         const p=job.progress
         p.lastClipMs=Date.now()-job.startedAt
-        if (count===1) firstClipMs=p.firstClipMs=p.lastClipMs
+        if (count===1) {
+          firstClipMs=p.firstClipMs=p.lastClipMs
+          p.firstBatchMs=part.ms
+        }
         p.publishedMs=ms
         p.publishedParts=count
-        if (part.seal) p.headMs=ms
+        if (part.seal && p.headMs==null) {
+          p.headMs=ms
+          p.headReadyMs=p.lastClipMs
+        }
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
       const rate=job.growing && job.adaptive ? {replyKbps} : {}
-      const result = await this.invoke(current,{audio,inputSpeed,...rate,stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {})},job.stream ? onClip : null,job)
-      if ((count || result.growing) && !result.error) check(result)
+      const options={audio,inputSpeed,...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
+      const result=job.previous ? await this.engine(options,onClip,job)
+        : await this.invoke(current,options,job.stream ? onClip : null,job)
+      if (result.finished===true) {
+        if (!job.multi || !closed || result.part!==count || !result.growing || result.error || result.audio)
+          throw Error('Invalid completion')
+      } else if ((count || result.growing) && !result.error) {
+        check(result)
+        if (job.multi && !result.seal) throw Error('Missing seal')
+      }
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}
-      job.result = result.audio && result.audio.length <= 131072 ?
+      job.result = result.finished===true ?
+        {finished:true,part:count,growing:true,relayMs:this.last.relayMs} : result.audio && result.audio.length <= 131072 ?
         {audio:result.audio,ms:result.ms,relayMs:this.last.relayMs,...(result.seal ? {seal:result.seal} : {}),...(growing ? {growing:true} : {}),...(count ? {part:count,more:false} : {})} : {error:result.error || 'No reply'}
+      // Only the final response carries a cue. Keep it out of timing history.
+      if (result.followUp===true && job.growing && !job.result.error) job.result.followUp=true
     } catch (error) {
       this.last = {status:'Relay failed'}
       job.result = {error:error.message==='Backlog full' ? 'Watch too slow' : 'Reply interrupted'}
     } finally {
       this.lock = false
+      if (job.chat && (job.cancelled || job.result?.error)) this.endChat(job.id)
       if (job.wake) job.wake()
       job.abort=null
       if (this.job===job) this.expire(job)

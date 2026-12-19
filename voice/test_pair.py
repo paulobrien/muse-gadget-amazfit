@@ -23,5 +23,33 @@ class PairingTests(unittest.TestCase):
         admin.assert_not_called()
 
 
+class RadioTests(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_closes_on_success_and_failure_without_token(self):
+        from pair_watch import check_windows_radio, RadioProblem
+        from unittest.mock import AsyncMock
+        for failure in (None, RadioProblem('off'), RadioProblem('broadcast'), OSError('sensitive')):
+            with patch('pair_watch.Bluetooth') as factory, patch('pair_watch.simpledialog.askstring') as prompt:
+                mock = factory.return_value
+                mock.open = AsyncMock(side_effect=failure)
+                if failure:
+                    with self.assertRaises(RadioProblem) as result:
+                        await check_windows_radio()
+                    self.assertNotIn('sensitive', str(result.exception))
+                else:
+                    await check_windows_radio()
+                mock.close.assert_called_once()
+                prompt.assert_not_called()
+
+    def test_aborted_advertisement_is_not_stopped_twice(self):
+        from pair_watch import Bluetooth
+        from unittest.mock import Mock
+        radio = Bluetooth()
+        for state in ('ABORTED','STOPPED','STARTED','STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA'):
+            radio.provider = Mock()
+            radio.provider.advertisement_status.name = state
+            radio.close()
+            self.assertEqual(radio.provider.stop_advertising.call_count, int(state.startswith('STARTED')))
+
+
 if __name__ == '__main__':
     unittest.main()

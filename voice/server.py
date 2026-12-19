@@ -1,5 +1,7 @@
 """Private Cloudflare Container. No command handler, audio files or request logs."""
 import asyncio
+import dialog
+from contextlib import ExitStack, contextmanager
 import base64
 import zlib
 import json
@@ -14,8 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from musegadget import __version__, muse_api, server_hosts, tls
 from musegadget.link_client import DeviceDescription, LinkSession
 from musegadget.voice_call import (VoiceCall, FRAME_BYTES, Working, ResponseStarted,
-                                   ResponseDone, PlaybackFlushed, InputSuppressed, pcm_rms)
-from portrait import read_key, sheet, fetch_idle, from_movie
+                                   ResponseDone, TranscriptDone, PlaybackFlushed, InputSuppressed, pcm_rms)
+from portrait import preview_frame, profile, fetch_still, from_still, sheet, fetch_idle, from_movie, fetch_motion, motion_sheet
 from delivery import Delivery
 from audio import decode, encode, encoder
 
@@ -152,6 +154,67 @@ class EarlyFile(GrowingFile):
 
 
 
+@contextmanager
+def response_files(emit, kbps):
+    # Drop each encoder as soon as its file closes. No limit on the number
+    # of responses and no native state retained for previous responses.
+    with ExitStack() as stack:
+        yield ResponseFiles(emit, kbps, stack)
+
+
+class ResponseFiles(EarlyFile):
+    """Close a playable file at a Muse response boundary, even for a short
+    acknowledgement. Still allow one ordinary quiet join in a long answer."""
+    def __init__(self, emit, kbps, stack):
+        self.kbps, self.stack = kbps, stack
+        self.file_ms = self.breaks = 0
+        self.audible = False
+        packets = stack.enter_context(encoder(kbps))
+        super().__init__(emit, packets, packets)
+
+    def take(self, audio, end, final=True):
+        part = super().take(audio, end, final)
+        self.file_ms += part['ms']
+        if final:
+            self.file_ms = 0
+            self.audible = False
+            # Both quiet joins and response boundaries switch to second.
+            # No subsequent writes can reach the flushed encoder.
+            self.stack.close()
+            self.second = self.stack.enter_context(encoder(self.kbps))
+        return part
+
+    # Engine 25: set to zero for the original EarlyFile schedule in offline comparisons.
+    opening_ms = 800
+
+    def push(self, audio):
+        # Quiet joins are forbidden before 4000 ms. The first two 1600 ms
+        # windows need no pause lookahead. Keep one packet for a possible
+        # final seal. Never restart this schedule on a subsequent response.
+        if self.opening_ms and not self.breaks and self.sent_ms < 3200:
+            size = self.opening_ms * 48
+            while self.sent_ms + self.opening_ms <= 3200 and len(audio) >= size + 960:
+                if not self.voiced:
+                    self.voiced = any(pcm_rms(audio[i:i+960]) >= 300 for i in range(0, size, 960))
+                self.emit(self.take(audio, size, final=False))
+                del audio[:size]
+        # Preserve the 3200 ms alignment for quiet detection and the
+        # 1600 ms reserve for playback after a mid-response quiet join.
+        super().push(audio)
+
+    def boundary(self, audio):
+        if not self.audible or not audio or self.file_ms + len(audio)//48 < 240:
+            return
+        part = self.take(audio, len(audio))
+        part['seal']['response'] = True
+        audio.clear()
+        self.packets = self.second
+        self.voiced = False
+        self.sent_ms = 0
+        self.breaks += 1
+        self.emit(part)
+
+
 class Reply:
     # This is a memory sink, not a speaker. Report zero pending samples so
     # the SDK can drain received audio without a second real-time playback.
@@ -172,6 +235,11 @@ class Reply:
         self.first = self.last = None
         self.tail_timer = None
         self.tail_failed = False
+        self.multi = isinstance(segments, ResponseFiles)
+        self.audio_id = None
+        self.ends_question = False
+        self.ack_timer = None
+        self.dialog = False
 
     def update_timeout(self):
         if self.call is None:
@@ -180,13 +248,39 @@ class Reply:
         # SDK watchdog in charge of queued audio, active turns and cleanup.
         done = (self.eof and self.last is not None and not self.working and
                 not self.open and not self.cancelled and (self.completed or self.settled))
-        self.call.idle_timeout = SETTLED_IDLE if done else NORMAL_IDLE
+        if not self.dialog:
+            self.call.idle_timeout = SETTLED_IDLE if done else NORMAL_IDLE
         if isinstance(self.segments, GrowingFile):
             self.cancel_tail()
             if done and not self.tail_failed:
                 self.tail_timer = asyncio.get_running_loop().call_later(TAIL_DELAY, self.publish_tail)
 
+        if self.multi:
+            self.defer_boundary()
+
+    def defer_boundary(self):
+        if self.ack_timer:
+            self.ack_timer.cancel()
+            self.ack_timer = None
+        # ResponseDone can precede its PCM. Wait for the SDK to drain,
+        # and only speculate if Muse explicitly remains busy.
+        if (self.working and self.completed and not self.open and not self.cancelled
+                and self.audio and self.audio_id == self.response_id and self.audio_id is not None):
+            self.ack_timer = asyncio.get_running_loop().call_later(0.35, self.publish_boundary)
+
+    def publish_boundary(self):
+        self.ack_timer = None
+        if self.call is None or self.tail_failed or self.call._playback or self.call._waiting:
+            return
+        try:
+            self.segments.boundary(self.audio)
+        except Exception:
+            self.tail_failed = True
+
     def cancel_tail(self):
+        if self.ack_timer:
+            self.ack_timer.cancel()
+            self.ack_timer = None
         if self.tail_timer is not None:
             self.tail_timer.cancel()
             self.tail_timer = None
@@ -202,13 +296,28 @@ class Reply:
                 # The encoder may have advanced. Fail closed without a retry.
                 self.tail_failed = True
 
+    def wants_reply(self, call):
+        # Working(False) alone also occurs at the end of an ordinary answer.
+        # The pinned SDK sets _awaiting_caller only for a pending handoff.
+        if self.cancelled or self.open or self.working or self.last is None:
+            return False
+        return bool(getattr(call, '_awaiting_caller', False) or
+                    (self.completed and self.ends_question))
+
     def event(self, ev):
+        if isinstance(ev, TranscriptDone):
+            # Read only the last response's final punctuation. Never keep
+            # words, combine fragments or restart timers from text events.
+            if ev.response_id == self.response_id and not self.cancelled:
+                self.ends_question = ev.text[-32:].rstrip(" \t\n\r\"')]}”’»」』").endswith(('?', '？', '؟'))
+            return
         if isinstance(ev, Working):
             self.working = ev.working
             self.settled = not ev.working
             if self.working:
                 self.completed = False
         elif isinstance(ev, ResponseStarted):
+            self.ends_question = False
             self.delivery.responses += 1
             self.response_id = ev.response_id
             self.open = True
@@ -222,6 +331,7 @@ class Reply:
         elif isinstance(ev, (PlaybackFlushed, InputSuppressed)):
             self.completed = self.settled = False
             self.cancelled = True
+            self.ends_question = False
         else:
             return
         self.update_timeout()
@@ -233,7 +343,16 @@ class Reply:
     def write(self, data):
         now = time.monotonic()
         self.delivery.output(now)
+        if self.multi:
+            # The pinned SDK writes the queue head before popping it. Use
+            # its PCM identity, never the newest control event, for late audio.
+            current = self.call._playback[0][2]
+            if current is not None and self.audio_id is not None and current != self.audio_id and not self.cancelled:
+                self.segments.boundary(self.audio)
+            self.audio_id = current
         if pcm_rms(data) >= 300:
+            if self.multi:
+                self.segments.audible = True
             self.last = time.monotonic()
             if self.first is None:
                 self.first = self.last
@@ -245,6 +364,8 @@ class Reply:
         self.audio.extend(data if self.continuous else data[:LIMIT-len(self.audio)])
         if self.segments:
             self.segments.push(self.audio)
+            if self.multi:
+                self.defer_boundary()
         if not self.continuous and len(self.audio) == LIMIT:
             raise Full()
         self.delivery.write = max(self.delivery.write, time.monotonic() - now)
@@ -365,7 +486,10 @@ def register(device, vm, metrics=None):
     return current.result
 
 
-async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
+async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False):
+    if growing and continuous and emit and early and multi:
+        with response_files(None, kbps) as files:
+            return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None, files=files)
     if growing and continuous and emit and early:
         with encoder(kbps) as packets, encoder(kbps) as second:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second)
@@ -375,7 +499,7 @@ async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=Fa
     return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None)
 
 
-async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second=None):
+async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets, second=None, files=None):
     """One admission and explicit end-call per recording, even on a warm link."""
     started = time.monotonic()
     def publish(part):
@@ -384,7 +508,10 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
         before = time.monotonic()
         emit(part)
         reply.delivery.emit = max(reply.delivery.emit, time.monotonic() - before)
-    if packets:
+    if files is not None:
+        segments = files
+        segments.emit = publish
+    elif packets:
         segments = EarlyFile(publish, packets, second) if second else GrowingFile(publish, packets)
     else:
         segments = (ContinuousSegments if continuous else Segments)(publish) if emit else None
@@ -429,19 +556,26 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
         return {'error': 'Reply interrupted'}
     if continuous and (call.reason == 'overall_timeout' or call.media_drain_incomplete):
         return {'error': 'Reply interrupted'}
+    cue = {'followUp': True} if reply.wants_reply(call) else {}
+    if files is not None:
+        metrics['responseSplits'] = files.breaks
+        if not reply.audio and files.breaks:
+            # No follow-up came. Confirm the already delivered file without
+            # manufacturing a silence clip or replaying it.
+            return {'finished': True, 'part': files.index, 'growing': True, **cue}
     if not reply.audio:
         return {'error': 'No voice reply'}
     encoding = time.monotonic()
-    if segments and (segments.index or packets):
+    if segments and (segments.index or packets or files is not None):
         result = segments.take(reply.audio, len(reply.audio))
         metrics.update(encodeMs=elapsed(encoding), parts=segments.index)
-        return result
+        return {**result, **cue}
     audio = base64.b64encode(encode(bytes(reply.audio))).decode()
     metrics['encodeMs'] = elapsed(encoding)
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -453,12 +587,12 @@ async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=Fals
 
     control = asyncio.create_task(registration())
     try:
-        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps)
+        return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps, multi=multi, room=room)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18):
+async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -478,9 +612,13 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
         await link.wait_transport_ready(15)
         metrics['transportMs'] = elapsed(connecting)
         if portrait:
+            if isinstance(portrait, tuple):
+                if portrait[1]=='still':
+                    return await fetch_still(link, portrait[0])
+                return await fetch_motion(link, portrait[0], portrait[1]=='extra')
             if isinstance(portrait, str):
                 return await fetch_idle(link, portrait)
-            return {'key': await read_key(link)}
+            return await profile(link)
         if register:
             stage = 'register'
             await link.wait_registered(12)
@@ -492,11 +630,14 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
             registration = await control
             if registration.get('status') != 'registered':
                 return registration
+        if room is not None:
+            metrics['connectMs'] = elapsed(connecting)
+            return await room.run(link,node)
         if pcm is None:
             return {'status': 'ready'}
         metrics['connectMs'] = elapsed(connecting)
         stage = 'voice'
-        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing, early, kbps)
+        return await voice_turn(link, node, pcm, metrics, speed, emit, continuous, growing, early, kbps, multi)
     except Exception as exc:
         return {'error':'Call failed', 'stage':stage, 'reason':failure_code(exc)}
     finally:
@@ -534,6 +675,15 @@ def turn(payload, emit=None):
         return {'error': 'Invalid reply rate'}
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
+        if payload.get('early') is True and payload.get('multi') is True:
+            with response_files(emit, kbps) as clips:
+                for duration in (1200, 800, 2600):
+                    pcm = bytearray(b'\x40\x20'*(duration*24))
+                    clips.audible = True
+                    clips.push(pcm)
+                    if duration != 2600:
+                        clips.boundary(pcm)
+                return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
         if payload.get('early') is True:
             with encoder(kbps) as first, encoder(kbps) as tail:
                 clips = EarlyFile(emit, first, tail)
@@ -547,7 +697,12 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':24}
+        return {'version':33}
+    if 'previewFrame' in payload:
+        try:
+            return preview_frame(payload['previewFrame'])
+        except (TypeError, ValueError, subprocess.SubprocessError):
+            return {'error': 'Invalid preview'}
     if 'idle' in payload:
         try:
             return sheet(base64.b64decode(payload['idle'], validate=True), payload['key'], payload.get('edge', 176))
@@ -555,31 +710,44 @@ def turn(payload, emit=None):
             return {'error': 'Portrait timeout'}
         except (ValueError, subprocess.CalledProcessError):
             return {'error': 'Invalid portrait'}
+    if payload.get('chatControl'):
+        return dialog.control(payload.get('chatKey'),payload['chatControl'])
     portrait = payload.get('portrait') is True
     start = time.monotonic()
     probe = payload.get('probe') is True
     pcm = None
-    if not probe and not portrait:
+    renew_only = payload.get('renewOnly') is True
+    if not probe and not portrait and not renew_only:
         try:
             pcm = decode(base64.b64decode(payload['audio'], validate=True))
         except (ValueError, KeyError, TypeError):
             return {'error': 'Clip format'}
     metrics = {'decodeMs': elapsed(start)}
+    chat_key = payload.get('chatKey')
+    if chat_key:
+        if not (emit and pcm and payload.get('multi') and len(chat_key)==64):
+            return {'error':'Invalid chat'}
+        if payload.get('previous'):
+            return dialog.handle(sys.modules[__name__], chat_key, payload['previous'], pcm, metrics, emit)
     d = payload['device']
     if not server_hosts.api_allowed(d['api_url_v2']) or not server_hosts.noise_allowed(d['noise_host']):
         return {'error': 'Muse host'}
     api = muse_api.api_root(d['api_url_v2'])
-    lookup = time.monotonic()
-    vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
-    metrics['lookupMs'] = elapsed(lookup)
-    if portrait and status != 200:
-        return {'key': None}  # Token rotation belongs to the serialised voice path.
-    if status == 401:
+    # Only the room requests rotation. It joins concurrent 401s and saves
+    # the new encrypted record before retrying the original operation.
+    if renew_only:
         tokens, code = muse_api.refresh_device_token(d['refresh_token'], d['node_id'], api)
         if not tokens:
             return {'error': 'Pair Muse again' if code == 401 else 'Refresh failed'}
         # Commit rotation in the encrypted vault before any voice connection.
         return {'rotate': {k: tokens[k] for k in ('access_token', 'refresh_token')}}
+    lookup = time.monotonic()
+    vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
+    metrics['lookupMs'] = elapsed(lookup)
+    if status == 401:
+        return {'renew': True}
+    if portrait and status != 200:
+        return {'key': None, 'reason': 'lookup'}
     if status != 200:
         return {'error': 'Muse offline'}
     matches = [vm for vm in vms if muse_api.vm_session_id(vm) == d['vm_id']]
@@ -587,16 +755,30 @@ def turn(payload, emit=None):
         return {'error': 'Check Muse VM'}
     try:
         if portrait:
+            # Internal operation only, after checking the paired device's current lease.
+            if payload.get('wakePortrait') is True:
+                answer = muse_api.wake_vm(d['access_token'], d['vm_id'], api)
+                return {'wakeStatus': answer.status, 'retryAfter': answer.retry_after}
             key = payload.get('idleKey')
-            result = asyncio.run(ask(d, matches[0], None, portrait=key or True))
-            if 'movie' not in result:
+            action = 'extra' if payload.get('extra') is True else 'motion' if payload.get('motion') is True else 'still' if payload.get('still') is True else None
+            result = asyncio.run(ask(d, matches[0], None, portrait=(key,action) if action else key or True))
+            if not any(field in result for field in ('movie','movies','still')):
                 return result
             try:
+                if 'still' in result:
+                    return from_still(result['still'])
+                if 'movies' in result:
+                    return motion_sheet(result['movies'], key, action=='extra')
                 return from_movie(result['movie'], key, payload.get('edge',176))
             except subprocess.TimeoutExpired:
                 return {'error': 'Portrait timeout'}
             except (ValueError, OSError, subprocess.CalledProcessError):
                 return {'error': 'Invalid portrait'}
+        if chat_key:
+            identity = {k:d[k] for k in ('node_id','noise_host')}
+            vm = matches[0]
+            return dialog.handle(sys.modules[__name__], chat_key, None, pcm, metrics, emit,
+                                 lambda room: exchange(identity, vm, None, metrics, room=room))
         speed = payload.get('inputSpeed', 1) if pcm is not None else 1
         if type(speed) is not int or speed not in INPUT_SPEEDS:
             return {'error': 'Invalid input speed'}
@@ -605,7 +787,7 @@ def turn(payload, emit=None):
         if pcm is not None and growing:
             metrics['replyKbps'] = kbps
         early = growing and payload.get('early') is True
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps))
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps, multi=payload.get("multi") is True))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:
@@ -649,7 +831,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if self.path != '/turn' or not 0 < size <= 1410000:
+            if self.path != '/turn' or not 0 < size <= 2500100:
                 return self.send_error(400)
             payload = json.loads(self.rfile.read(size))
             if payload.get('stream') is True:

@@ -1,4 +1,4 @@
-"""Read a pinned gadget identity and convert a single cached idle clip in memory."""
+"""Read a pinned gadget identity and convert watch clips in memory."""
 from imageio_ffmpeg import get_ffmpeg_exe
 import asyncio
 import os
@@ -9,6 +9,20 @@ import re
 import struct
 import subprocess
 import zlib
+
+
+def preview_frame(encoded):
+    """Only the internal relay supplies verified 3 x 4 watch sheets."""
+    data = base64.b64decode(encoded, validate=True)
+    if (not 33 <= len(data) <= 1875000 or not data.startswith(b'\x89PNG\r\n\x1a\n')
+            or struct.unpack_from('>II', data, 16) != (672, 896)):
+        raise ValueError('Bad sheet')
+    command = [get_ffmpeg_exe(), '-v', 'error', '-nostdin', '-threads', '1',
+               '-filter_threads', '1', '-f', 'png_pipe', '-i', 'pipe:0',
+               '-vf', 'crop=224:224:0:0', '-frames:v', '1', '-c:v', 'png',
+               '-pix_fmt', 'rgb24', '-f', 'image2pipe', 'pipe:1']
+    raw = subprocess.check_output(command, input=data, stderr=subprocess.DEVNULL, timeout=4)
+    return {'png': base64.b64encode(raw).decode('ascii')}
 
 
 def source_key(response):
@@ -41,12 +55,14 @@ async def read_key(link):
     return source_key(await identity(link))
 
 
-def idle_path(response, key):
+def idle_path(response, key, variant='idle'):
     if not key or source_key(response) != key:
         return None
     avatar = response['result']['avatar']
     variants = avatar.get('video_variants') or {}
-    item = variants.get('idle') or {}
+    item = variants.get(variant) or {}
+    if not isinstance(item, dict):
+        return None
     for kind in ('light', 'dark'):
         path = item.get(kind)
         if (isinstance(path, str) and len(path) < 512 and
@@ -56,7 +72,59 @@ def idle_path(response, key):
     return None
 
 
-async def download(link, path):
+MOTIONS = ('working','waiting_for_subagents')
+EXTRAS = ('waking','making_something','milestone_level_up')
+
+
+async def profile(link):
+    current = await identity(link)
+    key = source_key(current)
+    if not key:
+        return {'key': None}
+    return dict(key=key, hasIdle=bool(idle_path(current,key)),
+                extraMask=sum(1<<i for i,name in enumerate(EXTRAS) if idle_path(current,key,name)),
+                motionMask=sum(1<<i for i,name in enumerate(MOTIONS) if idle_path(current,key,name)))
+
+
+def image_path(current, key):
+    if not key or source_key(current) != key:
+        return None
+    image = current['result']['avatar']['image']
+    for kind in ('light','dark'):
+        path = image.get(kind)
+        if (isinstance(path,str) and len(path)<512 and
+                re.fullmatch(r'/api/gadget/identity/avatar\?[!-~]+',path) and
+                not any(c in path for c in ('#','"','\\'))):
+            return path
+    return None
+
+
+def image_format(data):
+    if data[:4]==b'RIFF' and data[8:12]==b'WEBP':
+        return 'webp_pipe'
+    if data[:8]==b'\x89PNG\r\n\x1a\n':
+        return 'png_pipe'
+    if data[:3]==b'\xff\xd8\xff':
+        return 'jpeg_pipe'
+    return None
+
+
+async def fetch_still(link, key):
+    current = await identity(link)
+    if source_key(current)!=key:
+        return {'error':'Outfit changed'}
+    path = image_path(current,key)
+    if not path:
+        return {'error':'No image'}
+    data = await download(link,path,still=True)
+    if not data:
+        return {'error':'Image unavailable'}
+    if image_path(await identity(link),key)!=path:
+        return {'error':'Outfit changed'}
+    return {'still':data}
+
+
+async def download(link, path, still=False):
     # The pinned SDK's stream_http routes to daemon. Use its bounded response
     # reader with the same gadget service and headers as the identity request.
     from musegadget.link_client import HttpStream
@@ -83,6 +151,8 @@ async def download(link, path):
                 if len(data)+len(chunk) > limit:
                     return None
                 data.extend(chunk)
+            if still:
+                return data if image_format(data) else None
             return data if data[4:8] == b'ftyp' else None
     finally:
         if sid is not None:
@@ -97,8 +167,17 @@ async def download(link, path):
 
 
 async def fetch_idle(link, key):
-    path = idle_path(await identity(link), key)
+    current = await identity(link)
+    revision = source_key(current)
+    if not revision:
+        return {'error': 'Identity unavailable'}
+    if revision != key:
+        return {'error': 'Outfit changed'}
+    path = idle_path(current, key)
     if not path:
+        variants = current['result']['avatar'].get('video_variants')
+        if isinstance(variants, dict) and variants.get('idle'):
+            return {'error': 'Invalid idle reference'}
         return {'error': 'No idle clip'}
     movie = await download(link, path)
     if not movie:
@@ -108,7 +187,73 @@ async def fetch_idle(link, key):
     return {'movie': movie}
 
 
-def from_movie(movie, key, edge):
+async def fetch_motion(link, key, extra=False):
+    def paths(identity):
+        return [idle_path(identity, key, name) for name in (EXTRAS if extra else MOTIONS)]
+    refs = paths(await identity(link))
+    if not any(refs):
+        return {'error': 'No motion clips'}
+    movies = []
+    for path in refs:
+        try:
+            movies.append(await download(link,path) if path else None)
+        except (TimeoutError,BufferError):
+            movies.append(None)
+    if not any(movies):
+        return {'error': 'Clip unavailable'}
+    if paths(await identity(link)) != refs:
+        return {'error': 'Outfit changed'}
+    return {'movies': movies}
+
+
+def motion_sheet(movies, key, extra=False):
+    stride = 212*212*3
+    frames = bytearray()
+    slots = []
+    for movie in movies:
+        try:
+            pixels = from_movie(movie,key,224,raw_only=True) if movie else None
+        except (ValueError,subprocess.SubprocessError):
+            pixels = None
+        slots.append(pixels)
+    if len(slots)!=(3 if extra else 2) or not any(slots):
+        raise ValueError('No usable poses')
+    # Older watches expect two six-frame actions. A single valid thinking
+    # pose can cover both actions until the other is published.
+    # Extras use four frames each, with unavailable slots kept black.
+    # The explicit mask prevents showing an unrelated action.
+    for poses in slots:
+        if extra and not poses:
+            frames.extend(bytes(4*stride))
+            continue
+        poses = poses or slots[0] or slots[1]
+        for i in ((0,3,7,11) if extra else range(0, 12, 2)):
+            frames.extend(poses[i*stride:(i+1)*stride])
+    result = render_sheet(bytes(frames), 12, 224, ['-f','rawvideo','-pix_fmt','rgb24','-s','212x212'])
+    result['motionMask'] = sum(1<<i for i,slot in enumerate(slots) if slot)
+    return result
+
+
+def from_still(data):
+    fmt = image_format(data)
+    if not fmt or len(data)>2*1024*1024:
+        raise ValueError('Invalid still')
+    ff = [get_ffmpeg_exe(),'-v','error','-nostdin','-threads','1','-filter_threads','1',
+          '-protocol_whitelist','pipe']
+    decode = ff + ['-f',fmt,'-max_pixels','4194304','-i','pipe:0','-frames:v','1','-an',
+                   '-vf','scale=480:480:force_original_aspect_ratio=decrease,format=rgba,'
+                         'pad=480:480:(ow-iw)/2:(oh-ih)/2:white',
+                   '-pix_fmt','rgba','-f','rawvideo','pipe:1']
+    image = subprocess.check_output(decode,input=data,timeout=5,stderr=subprocess.DEVNULL)
+    animated = subprocess.check_output(['/app/matte','breath'],input=image,timeout=4)
+    rgb = ['-f','rawvideo','-pix_fmt','rgb24','-s','480x480']
+    pixels = subprocess.check_output(ff+rgb+['-i','pipe:0','-vf','scale=212:212','-frames:v','12',
+                                     '-pix_fmt','rgb24','-f','rawvideo','pipe:1'],
+                                     input=animated,timeout=5,stderr=subprocess.DEVNULL)
+    return render_sheet(pixels,12,224,['-f','rawvideo','-pix_fmt','rgb24','-s','212x212'])
+
+
+def from_movie(movie, key, edge, raw_only=False):
     # A seekable anonymous descriptor handles MP4 indexes at either end.
     # Only this descriptor is accessible to the demuxer. Never follow a URL.
     ff = [get_ffmpeg_exe(), '-v','error','-nostdin','-threads','1','-filter_threads','1']
@@ -135,6 +280,8 @@ def from_movie(movie, key, edge):
                                     input=matted, stderr=subprocess.DEVNULL, timeout=4)
     if len(pixels) != 12*side*side*3:
         raise ValueError('Missing poses')
+    if raw_only:
+        return pixels
     result = render_sheet(pixels, 12, edge, ['-f','rawvideo','-pix_fmt','rgb24','-s',f'{side}x{side}'])
     if dims:
         result.update(sourceWidth=int(dims[1]), sourceHeight=int(dims[2]))
