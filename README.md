@@ -1,12 +1,17 @@
-# Muse for Amazfit Active 3 Premium
+# Muse for Amazfit
 
-The separate [Bip Max test build and setup wizard](docs/bip-max.md) use their own phone link and Cloudflare resources.
+Ask your Muse a question from an **Active 3 Premium** or **Bip Max** and hear the answer on your watch. Both models have completed a real voice round trip. The watch connects through Zepp on your phone to a private Cloudflare relay running the Muse Linux SDK. No ESP32 or separate gadget checkout is required.
 
-This standalone project contains the watch app, Zepp phone service and private Cloudflare relay. The relay uses the upstream Muse Linux SDK. No ESP32 checkout or hardware is required. See [relay setup](voice/README.md), [pairing and release backlog](BACKLOG.md) and [test instructions](#install-and-test).
+**[Set up your own watch](docs/setup.md)** · [Bip Max wizard](docs/bip-max.md) · [Bluetooth troubleshooting](docs/windows-bluetooth.md) · [Relay administration](voice/README.md)
 
-The current build is a single-owner test release. Use a separate relay and phone link for an independent installation. Approving a replacement phone on a shared relay can disconnect the existing one.
+| Current preview | Watch | Start here after installation |
+| --- | --- | --- |
+| Muse 0.5.12 | Active 3 Premium | [Approve the phone, then pair Muse](docs/setup.md#active-3-premium) |
+| Muse Lab 0.5.13 | Bip Max | [Run the two-step PC wizard](docs/bip-max.md) |
 
-Muse 0.5.12 puts an animated character above the voice controls. Tap the character for sparkles. The side lights indicate listening, thinking and playback. They are status indicators and do not measure microphone levels or lip movements. The app shows transfer speeds and reply timings on the watch. Version 0.3.0 introduced single-turn voice through the paired Zepp phone, a private Cloudflare relay and your own Muse. The watch records for up to thirty seconds and uses Fast playback when a reply has a suitable pause, with no fixed reply duration cutoff. It needs the phone nearby and internet on the phone. The earlier 0.2.0 phone loopback was confirmed on hardware. On 17 December 2026, the Active 3 Premium completed a spoken question and played the Muse reply through Zepp. The reply was slow. The Muse phone app did not list the watch under Devices even though the relay confirmed registration.
+These are single-owner developer previews with separate app IDs and deployments. Use your own Worker and build your own QR. The [public installation plan](docs/public-install.md) covers one Muse app, a Cloudflare deploy button and relay settings in Zepp. See the [release checklist](BACKLOG.md) for outstanding tests.
+
+Keep the phone nearby with an internet connection. The watch records questions up to 30 seconds, shows timing and transfer speeds, and can start playing replies at a suitable pause. Tap the avatar for sparkles. The side lights indicate listening, thinking and playback.
 
 ## Voice controls in 0.5.12
 
@@ -60,8 +65,8 @@ If the watch reports **Volume unavailable**, try dragging during playback. Firmw
 
 ## Install and test
 
-1. Keep Zepp open with the watch connected. In [Developer Mode](https://docs.zepp.com/docs/guides/tools/zepp-app/), scan the preview QR and open Muse.
-2. Tap **Link phone**. Enter the displayed 12-character fingerprint in the local Windows approval tool. Approve only the code on your own watch. Tap **Link phone** again. **Pair Muse** means the phone is approved but the relay needs its own Muse identity. **Muse ready** means the relay has both the approved phone and the device pairing. Sending a clip opens a temporary connection. The phone app may show the device offline between uses.
+1. [Deploy, install and pair your model](docs/setup.md). Keep the watch connected to Zepp. **Phone linked** confirms only the first approval.
+2. Open **Muse** on the Active or **Muse Lab** on the Bip Max. Look for **Speak**. If the Bip Max setup page remains open, tap **Check again**. Check [saved approvals](voice/README.md#first-use) before repeating setup.
 3. Before trying voice, end other Muse calls. A new voice session can replace an existing call. Tap **Speak** and speak. **Stop & send** sends your question immediately after the recording is saved. At 30 seconds the watch stops and sends automatically. **Cancel** during recording discards the clip without sending it.
 4. Keep both apps open. The reply plays automatically. Tap **Speak** to respond, or **Replay** to listen again. **Cancel** stops further watch transfers and playback. It cannot recall an uploaded question.
 5. Tap **Done** to erase the local question and reply and return to Speak. You can start another question without reopening Muse. Closing the app and opening it also attempt cleanup.
@@ -150,6 +155,8 @@ The [relay](voice/README.md) holds one Muse pairing encrypted at rest. Cloudflar
 Since 0.4.18, once playback starts, the watch sends its transfer rates and wait times through the linked phone. This is best effort and does not hold up playback. The private [timing report](voice/README.md#private-timing-report) includes up to 500 turns or 30 days of relay measurements, whichever is less. It excludes audio, transcripts, credentials and identifiers. Only the relay administrator can read it.
 
 ## Development
+
+The commands below build Active 3 Premium. For Bip Max, follow the [model-specific commands](docs/setup.md#2-deploy-and-install-your-own-preview).
 
 This project uses Node.js 24, PowerShell 7 and Zeus CLI 1.9.3. Run these commands from the project directory. For a new checkout, follow [relay setup](voice/README.md) before building. Deployment creates the ignored public URL module `app-side/endpoint.js`.
 

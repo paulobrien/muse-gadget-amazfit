@@ -13,15 +13,27 @@ Freeze new user-facing features on the Active 3 Premium while testing. Prioritis
 
 - [x] Establish an isolated test installation with its own Zepp app ID, relay, storage and authorisation. Ensure an unsuccessful test cannot revoke or replace the working phone or gadget identity.
 - [x] Add a separate Bip Max target. [Zepp lists](https://docs.zepp.com/docs/reference/related-resources/device-list/) device source 11206915, API level 4.4 and a 432 × 514 screen.
-- [ ] Verify layout, microphone, playback, transfer and alarm behaviour on hardware before promising compatibility.
+- [x] On Bip Max 0.5.13, verify the microphone, transfer to the phone and relay, and audible reply on the watch.
+- [ ] Check all screen states, touch, replay, follow-up, avatar downloads, hourly alarms and interrupted transfers on Bip Max.
 - [x] Document the [two approvals](docs/bip-max.md) separately. Link the Zepp phone to its relay, then register the relay as a Muse gadget.
-- [ ] Test the two-step wizard on the physical Bip Max and refine any unclear recovery steps.
+- [x] Complete both approvals with the physical Bip Max. Confirm the relay saved both, hear a reply and restore Windows Bluetooth. Document the [BlueZ fallback and HONOR recovery](docs/windows-bluetooth.md).
+- [ ] Replace the generic Check setup error with separate connection, advertising and registration guidance. Offer an explicit BlueZ option with a preflight and cleanup reminder.
 - [ ] Investigate an officially supported one-phone registration path. Keep the current desktop method available during evaluation. Test with a fresh account and no previously paired gadget.
 - [ ] Cover expired codes, missing Bluetooth permissions, interrupted registration, reinstall, phone replacement, disconnect and revocation. Confirm the user can recover without revealing a token or overwriting an active pairing.
 
+## One Muse app and self-hosted setup
+
+Follow the [public installation plan](docs/public-install.md). Keep both working previews until migration has passed on hardware.
+
+- [ ] Build both device targets under one owned Muse identity. Test round and rectangular layouts and safe migration from Muse Lab.
+- [ ] Add a Zepp settings page for the relay URL, a credential-free connection test and explicit owner approval. Test switching hosts and watches without leaking tokens, cached avatars or pending audio.
+- [ ] Prepare a self-contained Deploy to Cloudflare template. Stage the pinned SDK during the hosted build. Test Docker, Durable Objects, R2 expiry and updates on Workers Paid.
+- [ ] Design an authenticated owner claim and recovery flow independent of the local Windows key files. Test the two approvals without giving the watch administrative credentials.
+
 ## Before a public release
 
-- [ ] Run a clean install from the watch repo alone. Exercise pinned SDK staging, tests, private R2 setup, relay deployment, endpoint generation and QR packaging with a separate test account.
+- [x] Run the watch tests and package checks from a clean Git export with cached dependencies and dummy endpoint modules. Both Active 0.5.12 and Bip Max 0.5.13 passed.
+- [ ] Test a first-time owner installation. Exercise pinned SDK staging, private R2 setup, relay deployment, endpoint generation, preview upload and pairing with a separate account.
 - [ ] Provide a safe configuration example for an independent Worker, private bucket, expiry policy, app ID and vendor. Check ownership before a deployment can replace an existing installation.
 - [ ] Review the licence, upstream SDK attribution, name, icon and bundled artwork. Replace any asset lacking distribution permission.
 - [ ] Explain what crosses the watch, phone, Cloudflare and Muse. Cover recording deletion, cache expiry, diagnostic retention, paid services and how to revoke access.

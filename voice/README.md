@@ -1,8 +1,12 @@
 # Voice relay and pairing
 
-The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The avatar service keeps its own credentials. This version also binds the existing muse-avatar-packs R2 bucket to the watch Worker. It reads existing packs and writes generated watch sheets to the private bucket.
+**New owner?** Start with the [watch setup guide](../docs/setup.md). For existing installations, [check the saved approvals](#first-use) before repeating pairing.
+
+The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The private PACKS bucket stores generated watch artwork. An Active installation can also read compatible existing gadget packs. Bip Max uses its own bucket.
 
 ## Avatar activity
+
+The metrics commands below default to Active 3 Premium. Add `--bip` to read the Bip Max relay.
 
 In 0.5.12 the phone reports **timerSet**, **timerFired**, **timerCancelled** and **timerExpired**. All times are milliseconds from the first lookup in a background check. **dueMs** identifies the intended deadline and **elapsedMs** identifies when the phone reported the event. **lateMs** is the delay beyond the deadline. **skipped** counts other slots combined into the current lookup, including any due in the next 30 seconds. On expiry it counts all remaining slots, including the expired one. No new lookup starts beyond 630 seconds.
 
@@ -43,52 +47,93 @@ Version 0.5.5 opts in to a separate reactions sheet. The relay checks the curren
 
 ## Build and deploy from the project root
 
-Use PowerShell 7, Node 24, Docker Desktop with Linux containers, Windows Python 3.13 and a Wrangler login on the intended Workers Paid account. The staging script downloads the pinned upstream SDK commit into the ignored local cache and extracts the Linux package and its licence. For offline setup, pass an existing upstream checkout with that commit using the optional -Sdk parameter. The ESP32 project is independent.
+Use PowerShell 7, Git, Node 24, Docker Desktop with Linux containers, Windows Python 3.13 with Tk and your own Cloudflare Workers Paid account. Use the watch repository root for each block. These instructions cover the current local deployment. The [hosted template](../docs/public-install.md) is planned.
 
-Create a private R2 bucket for this installation and set the PACKS bucket name in wrangler.jsonc before deployment. Configure the 30-day expiry rule for the v1/idle/ prefix. Check that the Worker name and bucket point to your own resources. A deployment uses one Muse identity and one authorised phone.
+### Prepare the tools
 
 ```powershell
+npm ci --ignore-scripts
 npm ci --prefix voice
 ./voice/Stage.ps1
 python -m venv .local/pair-venv
 .local/pair-venv/Scripts/python.exe -m pip install -r voice/requirements-win.txt
+npm test
+.local/pair-venv/Scripts/python.exe -B -m unittest discover -s voice -p test_bip.py
+.local/pair-venv/Scripts/python.exe -B -m unittest discover -s voice -p test_pair.py
+```
+
+Stage downloads the pinned upstream SDK and extracts the Linux package and licence into the ignored `voice/.sdk` directory. For offline staging pass `-Sdk` with a local checkout containing the pinned commit. Keep the staging directory for desktop pairing.
+
+```powershell
 docker build -t muse-watch-voice:local voice
 Get-Content -Raw voice/test_audio.py | docker run --rm -i --network none muse-watch-voice:local python -B -
 Get-Content -Raw voice/test_portrait.py | docker run --rm -i --network none muse-watch-voice:local python -B -
-./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
+./voice/node_modules/.bin/wrangler.cmd login
+./voice/node_modules/.bin/wrangler.cmd whoami
 ```
 
-For an idle update with no turn in flight, add `-IdleUpdate` to the deploy command to update the Durable Object and Container together. Normal deployment may defer active object changes. Check the version and run the registration probe before testing a new release.
+### Choose one deployment
 
-Deploy creates Windows user-only files under `$HOME/AppData/Local/MuseGadget/WatchVoice`. Keep worker.json private and backed up securely. It holds separate random administration and vault keys that go into Cloudflare secrets. Do not regenerate the vault key on a normal update. The Worker host goes in host.txt and in the ignored endpoint module. Only the public URL gets packaged by Zeus.
+Verify the Cloudflare login and account first. The script requires exactly one account ID in Wrangler's output and a matching email. Check existing Workers and buckets before running it. If a matching Worker already exists, stop and restore the original profile or choose an unused account. The Active script lacks the lab's new-Worker check. Keep the Worker names as shown because the deployment, pairing and packaging tools validate them.
+
+Create the private R2 bucket in your own account. Set a [lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) to delete objects under `v1/idle/` after 30 days. Verify the prefix and leave public access disabled.
+
+| Target | Config in `voice/` | Worker | R2 bucket | Local folder |
+| --- | --- | --- | --- | --- |
+| Active 3 Premium | `wrangler.jsonc` | `muse-watch-voice` | `muse-avatar-packs` by default | `WatchVoice` |
+| Bip Max | `wrangler.bip.jsonc` | `muse-watch-bip-max` | `muse-watch-bip-max` | `WatchVoiceBip` |
+
+For Active only, you can change `PACKS`'s bucket name in `wrangler.jsonc` to a dedicated private bucket. The Bip Max script checks the exact bucket and `SETUP_PROFILE`.
+
+**Bip Max only**
+
+```powershell
+pwsh -NoProfile -File ./voice/Deploy.ps1 -BipMax -Email (Read-Host 'Cloudflare account email')
+```
+
+**Active 3 Premium only**
+
+```powershell
+pwsh -NoProfile -File ./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
+```
+
+Running the deploy script in a child PowerShell keeps your shell in the project root. Deployment generates the phone endpoint module and a profile under `$HOME/AppData/Local/MuseGadget/`. Back up the profile's `worker.json` and `host.txt` securely. The former holds independent random ADMIN and VAULT secrets sent to Cloudflare. Keep the original vault key on updates. Only the Worker URL goes into the phone package. For an idle upgrade with no active call, `-IdleUpdate` requests immediate Durable Object and container rollout.
+
+Return to [preview and installation](../docs/setup.md#2-deploy-and-install-your-own-preview).
 
 ## First use
 
-Run `.local/pair-venv/Scripts/python.exe voice/authorise.py` to approve the fingerprint from **Link phone**. The code identifies the Zepp installation. Approving a replacement removes the previous phone's access. The Worker stores the full SHA-256 fingerprint after the first matching connection.
+Follow the [two approvals](../docs/setup.md#3-link-your-phone-and-muse) for your watch. **Bip Max Setup.cmd** handles both for the lab. Running `authorise.py` or `pair_watch.py` directly selects Active. For radio issues see [Windows Bluetooth](../docs/windows-bluetooth.md).
 
-Run `.local/pair-venv/Scripts/python.exe voice/pair_watch.py --probe` with Bluetooth on before entering any SDK token. Native Windows requires connectable advertising of the full Muse UUID. A successful short-UUID test alone is insufficient. If the full test passes, rerun without `--probe`. **Use only the masked setup window for the SDK token.**
+### Check saved state without starting a call
 
-A successful native advertisement still may not appear in Muse. The tested pairing route on this PC is `voice/pair_watch.py --wsl` with Ubuntu in WSL, Python D-Bus, GI, cryptography, BlueZ and a working BLE peripheral adapter assigned exclusively to Ubuntu. Use this only after arranging USB sharing and verifying that BlueZ has the adapter. Detach and unshare it after setup. The Python transport sends only BLE packets to Ubuntu. The Intel 8087:0026 adapter here needed the BlazarU driver in Microsoft's 6.18 kernel. WSL 6.6.87.2 rejected hardware variant 29. Windows reported an active advertisement but the phone only found the gadget using BlueZ. The pairing used a temporary kernel, an Ubuntu-only USB firewall rule and USB passthrough. No such setup is needed for everyday use.
+Run the matching command on the deployment PC. Each prints only the target and approval flags. A fresh relay should have no approvals. After setup expect `confirmed` and `paired` to be true. The Active phone must reconnect once after code approval to complete confirmation.
 
-The pairing helper verifies the selected VM before saving. To check the authenticated connection from this PC, run the following from the repository root while the relay is idle. It requests registration and opens the voice transport without starting a call.
+**Bip Max**
 
 ```powershell
-.local/pair-venv/Scripts/python.exe -B -c "import sys;sys.path.insert(0,'voice');import authorise;print(authorise.admin('probe',{}))"
+.local/pair-venv/Scripts/python.exe -B -c "import sys; sys.path.insert(0,'voice'); from authorise import admin; s=admin('check',{},bip=True); print({k:s.get(k) for k in ('setupProfile','confirmed','paired')})"
 ```
 
-Expect `registered` to be true and `status` to be `ready`. This confirms a Muse server acknowledgement. During the successful watch test, the phone app did not list Muse Mic despite the server acknowledgement. The cause is unresolved. A missing list entry alone is insufficient reason to repeat pairing. The relay keeps a distinct registration connection for up to 75 seconds after a request. It advertises no executable commands. It does not maintain a permanent online presence. Subsequent watch questions renew registration.
+**Active 3 Premium**
 
-Use a trusted environment for community-device pairing. In Muse open **Settings → Devices → Developer mode → Allow community devices**. Tap **+**, select the new device, confirm it and choose **Already online** if prompted. The window lasts ten minutes. The setup process verifies the leased VM and sends the new node ID, device tokens, VM ID and approved host settings to the relay. The SDK token stays in the setup process. The relay rejects attempts to overwrite an existing identity. Revoke an unwanted device in Muse. A revoked pairing needs deliberate vault removal before pairing again.
+```powershell
+.local/pair-venv/Scripts/python.exe -B -c "import sys; sys.path.insert(0,'voice'); from authorise import admin; s=admin('check',{},bip=False); print({k:s.get(k) for k in ('setupProfile','confirmed','paired')})"
+```
+
+These flags confirm saved state. To check live registration, use the corresponding command above with `'probe'` instead of `'check'` and `('registered','status')` as the fields. This wakes the container and opens a Muse transport without making a voice call. Run it only when idle. Expect `registered` true and `status` equal to `ready`. The connection can remain open for up to 75 seconds after a request. Watch questions renew registration. An absent Devices entry alone is insufficient reason to repeat pairing.
+
+The pairing helper verifies the selected Muse VM before saving its identity and device credentials to the encrypted vault. The Worker refuses to overwrite a stored identity. Revoke unwanted devices in Muse. A revoked pairing needs deliberate recovery before pairing again. Protect working keys and profiles while investigating.
 
 ## Checks and limits
 
 - Verify the public health response, rejection of unauthorised requests, phone challenge and authenticated container test. The container test rejects malformed synthetic input before looking up a VM.
 - The local audio test uses libopus and mocked Muse calls. Run `npm test` from the project root for the Zepp transport, base64 and vault tests.
-- The live synthetic test returned 3960 ms of Opus audio. The separate hardware test confirmed playback on the Active 3 Premium, with the relay reporting `reply`. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
+- The live synthetic test returned 3960 ms of Opus audio. Hardware tests confirmed spoken replies on both Active 3 Premium and Bip Max. Device access is refreshed after a 401. The Worker saves changed tokens with a fresh AES-GCM nonce before retrying. It refuses to select a different VM.
 
 ## Private timing report
 
-From the project root on the paired Windows PC, use the local admin credentials already installed by the deployment script.
+From the project root on the paired Windows PC, use the local admin credentials already installed by the deployment script. The examples default to Active. For Bip Max append `--bip` to each metrics command, including avatar reports.
 
 ```powershell
 .local/pair-venv/Scripts/python.exe -B voice/metrics.py
