@@ -42,12 +42,12 @@ For fresh deployments, [save the relay URL in Zepp](setup.md#3-link-your-phone-a
 
 | What you see | What to do |
 | --- | --- |
-| Local pairing environment missing | Finish [relay setup](../voice/README.md#build-and-deploy-from-the-project-root) on the deployment PC. |
+| Local pairing environment missing | Finish [relay setup](relay.md#build-and-deploy-from-the-project-root) on the deployment PC. |
 | **Check connection** on the watch | Bring Zepp to the foreground, confirm the selected watch is connected and check phone internet. Tap **Retry**. |
 | No comparison code | Open the PC window first. Tap **Link phone** during the five-minute window. If it expired, start again. |
 | **Link in use** | Check that this is the right phone, preview and Worker. Close a stale comparison window. The wizard cannot replace an approved phone. Do not erase the original profile. |
-| **Check setup** on the PC | This is a generic failure. [Read the saved state](../voice/README.md#first-use) before retrying. Check PC connectivity, the Bip Max profile and the radio. A failed broadcast does not establish that the SDK token is wrong. |
+| **Check setup** on the PC | This is a generic failure. [Read the saved state](relay.md#first-use) before retrying. Check PC connectivity, the Bip Max profile and the radio. A failed broadcast does not establish that the SDK token is wrong. |
 | Muse goes back to the device list after Wi-Fi | Wait for the PC receipt and check relay status. If both approvals are saved, test **Speak** before repeating setup. |
 | An outfit takes time to arrive | Leave Muse on **Speak** with Zepp connected. Avatar downloads and voice registration are separate. |
 
-Use the [private timing report](../voice/README.md#private-timing-report) with `--bip` for this watch. Omitting it reads the Active profile.
+Use the [private timing report](relay.md#private-timing-report) with `--bip` for this watch. Omitting it reads the Active profile.

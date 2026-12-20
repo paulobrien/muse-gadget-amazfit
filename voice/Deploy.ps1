@@ -34,6 +34,7 @@ if(!(Test-Path $keys)){
 $flags = @()
 if ($IdleUpdate) { $flags = @('--durable-objects-code-update-mode','immediate','--containers-rollout','immediate') }
 if ($BipMax) {$flags+=@('--config','wrangler.bip.jsonc')}
+else {$flags+=@('--config','wrangler.active.jsonc')}
 $deploy=& $wrangler deploy --secrets-file $keys @flags 2>&1|Out-String
 if ($LASTEXITCODE -or $deploy -notmatch ("https://"+[regex]::Escape($worker)+"\.[a-z0-9-]+\.workers\.dev")){
   $deploy -split '\r?\n'|Where-Object {$_ -match 'ERROR|failed|invalid|not found|not supported' -and $_ -notmatch 'token|secret|bearer|[0-9a-f]{32}'}|Select-Object -Last 10

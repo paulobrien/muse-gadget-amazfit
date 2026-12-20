@@ -15,6 +15,10 @@ def admin(action, data, *, bip=False):
     if not re.fullmatch('https://'+re.escape(worker)+r'\.[a-z0-9-]+\.workers\.dev', base):
         raise ValueError('Invalid endpoint')
     secret = json.loads((directory / 'worker.json').read_text())['ADMIN']
+    return send_admin(base,secret,action,data)
+
+
+def send_admin(base, secret, action, data):
     request = urllib.request.Request(base+'/admin/'+action, data=json.dumps(data).encode(),
                                      headers={'User-Agent':'Muse/0.4.3 (Windows)','Authorization':'Bearer '+secret,'Content-Type':'application/json'})
     class NoRedirect(urllib.request.HTTPRedirectHandler):

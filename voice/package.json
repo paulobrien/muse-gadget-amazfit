@@ -1,5 +1,10 @@
 {
   "name":"muse-watch-voice","private":true,"type":"module",
+  "license":"Apache-2.0",
+  "cloudflare":{"bindings":{
+    "RELAY_KEYS":{"description":"Paste the private 128-character value from Muse Relay Setup. Keep a backup. Do not use a Muse SDK token."},
+    "PACKS":{"description":"Create a private R2 bucket for your watch artwork. Set a 30-day expiry on v1/idle/ after deployment."}
+  }},
   "dependencies":{"@cloudflare/containers":"0.3.7"},
   "devDependencies":{"wrangler":"4.173.1"}
 }

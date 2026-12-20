@@ -1,0 +1,9 @@
+Muse for Amazfit
+Copyright 2026 Paul O'Brien
+
+Original project code is licensed under the Apache License, Version 2.0.
+The build retrieves Meta's Muse Gadget SDK separately. Its licence is included
+in the container at /app/SDK-LICENSE. Its copyright notices remain intact.
+Third-party dependencies, logos and other artwork remain subject to their
+respective owners' terms. This project does not grant trademark rights or
+imply endorsement by Meta, Amazfit, Zepp Health or Cloudflare.

@@ -1,9 +1,10 @@
 param([string]$Sdk)
 $ErrorActionPreference = 'Stop'
-$rev='093f53098a6398d9d3f86f32864978ea59cb2f6c'
+$rev=(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'sdk-revision.txt') -Raw).Trim()
+if ($rev -cnotmatch '^[0-9a-f]{40}$'){throw 'Invalid SDK revision'}
 # No sibling checkout required. Cache only the pinned upstream commit.
 if (!$Sdk) {
-    $Sdk=Join-Path $PSScriptRoot '../.local/upstream-sdk.git'
+    $Sdk=Join-Path $PSScriptRoot '.local/upstream-sdk.git'
     if (!(Test-Path -LiteralPath $Sdk)) {
         git init --quiet --bare $Sdk
         if ($LASTEXITCODE) { throw 'Could not initialise the local SDK cache' }

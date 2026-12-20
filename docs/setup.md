@@ -1,4 +1,6 @@
-# Set up your own Muse watch
+# Manual relay profiles
+
+**Using the Cloudflare button?** Follow [Install and test](../README.md#install-and-test) instead. This guide is for the existing Windows-managed profiles deployed with `Deploy.ps1`. Each requires its own original local keys.
 
 This is a developer preview for one owner per relay. You need your own Cloudflare resources, Zepp preview and Muse account. You can set up either model without owning the other or an ESP32. Both watches have recorded a question and played a real reply. A fresh installation by an independent owner remains a [release test](../BACKLOG.md).
 
@@ -15,7 +17,7 @@ This is a developer preview for one owner per relay. You need your own Cloudflar
 | Zepp settings label | Active 3 Premium relay | Bip Max relay |
 | Setup tool | `authorise.py` then `pair_watch.py` | `Bip Max Setup.cmd` |
 
-Both targets use Muse app ID 1074936. Each has separate settings and link storage. A preview contains no preset Worker address. The [deployment button](public-install.md) is still planned. Existing Muse Lab testers should use the [additional link](bip-max.md#upgrade-from-muse-lab) instead of pairing again.
+Both targets use Muse app ID 1074936. Each has separate settings and link storage. A preview contains no preset Worker address. The [hosted setup](public-install.md) uses different keys and configuration. Existing Muse Lab testers should use the [additional link](bip-max.md#upgrade-from-muse-lab) instead of pairing again.
 
 Use Windows 11, PowerShell 7, Git, Node 24, Python 3.13 with Tk, Docker Desktop running Linux containers and a Bluetooth adapter capable of BLE peripheral advertising. The phone needs Zepp connected to your watch and Muse signed in. Have your [Muse SDK token](https://gadgets.muse.ai/) available privately. You can use the same phone for both apps.
 
@@ -25,7 +27,7 @@ You need a [Workers Paid account for Containers](https://developers.cloudflare.c
 
 Run PowerShell commands from the root of this watch repository. Stop on errors. Do not run both targets as a setup sequence.
 
-1. Follow [Build and deploy](../voice/README.md#build-and-deploy-from-the-project-root) for your chosen target. Keep its local key files for upgrades. Confirm the matching generated endpoint belongs to your Worker.
+1. Follow [Build and deploy](relay.md#build-and-deploy-from-the-project-root) for your chosen target. Keep its local key files for upgrades. Confirm the matching generated endpoint belongs to your Worker.
 2. Install Zeus and sign into your own Zepp developer account. The preview tooling uses Sharp from the global Windows Zeus installation or a local installation.
 
 ```powershell
@@ -98,11 +100,11 @@ Wait for **Pairing saved** on the PC. If you used Ubuntu, [return Bluetooth to W
 
 End any other Muse call first. A test may replace it and appear in Muse history. Keep the phone online with Zepp connected. Open the watch app, tap **Speak**, ask a short question and tap **Stop & send**. You should hear the answer through the watch speaker. **Done** on the reply screen removes the local take and reply. Closing the PC wizard is safe.
 
-An audible answer verifies recording, transfer, relay access and playback. The Devices list alone can be misleading. An Active test worked even when the gadget was absent from that list. Check [relay status](../voice/README.md#first-use) before trying to pair again. For audio and avatar troubleshooting see [Install and test](../README.md#install-and-test).
+An audible answer verifies recording, transfer, relay access and playback. The Devices list alone can be misleading. An Active test worked even when the gadget was absent from that list. Check [relay status](relay.md#first-use) before trying to pair again. For audio and avatar troubleshooting see [Install and test](../README.md#install-and-test).
 
 ## What to protect
 
 - Keep the local `worker.json` and `host.txt` together in a secure backup. Cloudflare receives the relay secrets and stores the device credentials encrypted. The pairing helper uses the SDK token locally. The phone keeps its own access credential in Zepp settings.
-- Voice passes through Zepp and Cloudflare to Muse. The relay processes audio in memory. Watch cleanup does not retract a submitted question. The private bucket caches artwork. See [timing retention](../voice/README.md#private-timing-report).
+- Voice passes through Zepp and Cloudflare to Muse. The relay processes audio in memory. Watch cleanup does not retract a submitted question. The private bucket caches artwork. See [timing retention](relay.md#private-timing-report).
 - To retire an installation, revoke the matching gadget in Muse if listed. If you lose a phone or cannot identify the gadget, disable access to your own Worker while investigating. Uninstalling a watch app alone leaves the relay intact. Keep other devices and backups untouched. There is no general self-service reset yet.
 - For help, report the watch model, app version, phone OS, Zepp version, last successful step and exact error. Leave out tokens, comparison codes, URLs, device IDs, logs containing identifiers, QR codes, recordings and artwork.

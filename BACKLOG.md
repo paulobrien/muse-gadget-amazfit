@@ -23,15 +23,17 @@ Freeze new user-facing features on the Active 3 Premium while testing. Prioritis
 
 ## One Muse app and self-hosted setup
 
-Follow the [public installation plan](docs/public-install.md). Keep both working previews until migration has passed on hardware.
+Follow the [hosted installation guide](docs/public-install.md). Keep both working previews until migration has passed on hardware.
 
 - [x] Build Muse 0.6.0 with both device targets, the original Active app ID and separate companion/settings profiles.
 - [ ] Confirm the native Bip avatar crop and volume gesture on hardware. Explore larger individually rendered frames without scaling the entire sheet. Check that the original Active and Lab installs still work.
 - [x] Add Zepp relay settings, a credential-free health check and explicit approval of a second Bip companion.
 - [ ] Test the phone settings lifecycle on both watches. Investigate safe relay changes after linking, including credentials, cached avatars and in-flight audio.
 - [ ] Investigate missing Muse Devices entries while registered and after idle. Both relays currently report the same Active model label and hold registration for around 75 seconds. Check model metadata and compare against an officially listed gadget before changing identities.
-- [ ] Prepare a self-contained Deploy to Cloudflare template. Stage the pinned SDK during the hosted build. Test Docker, Durable Objects, R2 expiry and updates on Workers Paid.
-- [ ] Design an authenticated owner claim and recovery flow independent of the local Windows key files. Test the two approvals without giving the watch administrative credentials.
+- [x] Package the isolated voice template, pinned SDK staging and Windows setup. Check the container and Wrangler dry run in a clean directory.
+- [ ] Verify Workers Builds, Durable Objects, private R2 expiry and upgrades on a fresh paid account. Migrate the legacy container scheduling mode once validated.
+- [x] Match the deployment key and compare phone codes for either model. Exercise the setup routes offline.
+- [ ] Test phone replacement and design recovery for a lost key without weakening owner approval.
 
 ## Before a public release
 

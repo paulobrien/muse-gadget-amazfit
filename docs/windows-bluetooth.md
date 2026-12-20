@@ -4,7 +4,7 @@ Use this guide only for initial Muse approval. The PC briefly acts as the gadget
 
 ## Try Windows first
 
-Turn Bluetooth on and close other pairing windows. Use [the Bip Max wizard](bip-max.md) or [the Active probe](setup.md#active-3-premium). Allow community devices in Muse and scan from **Devices → +** while the PC displays its temporary gadget name. A broadcast showing up in the phone's Bluetooth settings does not prove Muse can see the complete service. A successful local advertising test alone cannot guarantee discovery either.
+Turn Bluetooth on and close other pairing windows. For a button deployment use `.\voice\Setup.cmd` for either watch. For manual installations use [the Bip Max wizard](bip-max.md) or [the Active probe](setup.md#active-3-premium). Allow community devices in Muse and scan from **Devices → +** while the PC displays its temporary gadget name. A broadcast showing up in the phone's Bluetooth settings does not prove Muse can see the complete service. A successful local advertising test alone cannot guarantee discovery either.
 
 If discovery fails, check the selected device and app, Bluetooth permissions and the ten-minute pairing window. Close the native wizard before switching. A spare USB BLE adapter with Linux peripheral support can avoid interrupting the PC's built-in radio.
 
@@ -12,7 +12,7 @@ If discovery fails, check the selected device and app, Bluetooth permissions and
 
 The following route worked with one Intel adapter. Driver support varies. The wizard does not install drivers, configure WSL or transfer adapter ownership. Review Microsoft's [USB passthrough instructions](https://learn.microsoft.com/en-us/windows/wsl/connect-usb) and [usbipd-win](https://github.com/dorssel/usbipd-win) before changing anything.
 
-- Use the WSL 2 distribution named `Ubuntu`. It needs a kernel with USB/IP and Bluetooth support, matching adapter firmware, a running BlueZ service, system D-Bus and Python 3 with D-Bus, GI and cryptography. Keep the Windows pairing environment and staged SDK from [relay setup](../voice/README.md#build-and-deploy-from-the-project-root).
+- Use the WSL 2 distribution named `Ubuntu`. It needs a kernel with USB/IP and Bluetooth support, matching adapter firmware, a running BlueZ service, system D-Bus and Python 3 with D-Bus, GI and cryptography. Keep the Windows pairing environment and staged SDK created by the wizard or [manual relay setup](relay.md#build-and-deploy-from-the-project-root).
 - Record existing USB shares, firewall settings, WSL configuration and running services. Keep a wired or built-in keyboard and pointer available. Windows loses use of the adapter while attached. All running WSL 2 distributions can access an attached device. Kernel changes affect other WSL workloads including Docker.
 - Use only the intended Bluetooth adapter. Restrict any temporary USB/IP firewall access to the WSL guest on TCP 3240. Check its address again after restarting WSL. Avoid exposing USB/IP to the LAN. Leave Ubuntu running while you pair.
 
@@ -41,7 +41,15 @@ Look for power on and at least one supported advertising instance. If no control
 
 ### Run one wizard
 
-Back in a normal Windows PowerShell window at the watch project root, run **only the command for your watch**. The Bip Max wizard checks for a powered BlueZ adapter with GATT and advertising support before asking for the SDK token.
+Back in a normal PowerShell window at the watch project root, choose the command for your deployment.
+
+**Cloudflare button, either model**. Restore the original key and URL in the wizard, then click **Start Bluetooth setup**.
+
+```powershell
+.\voice\Setup.cmd --wsl
+```
+
+**Manual profiles only**. Choose one of the following two commands if you deployed with `Deploy.ps1`.
 
 **Bip Max** — resume the saved phone link and click **Start Bluetooth setup**.
 

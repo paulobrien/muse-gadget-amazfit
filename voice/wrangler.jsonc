@@ -1,9 +1,10 @@
 {
-  "name": "muse-watch-voice", "main": "index.js",
+  "name": "muse-watch-relay", "main": "hosted.js",
+  "build": {"command":"node stage-sdk.mjs"},
   "compatibility_date": "2026-06-01", "workers_dev": true,
   "preview_urls": false, "observability": {"enabled": false},
   "containers": [{"class_name":"Voice","image":"./Dockerfile","image_build_context":".","instance_type":"basic","max_instances":1}],
-  "r2_buckets": [{"binding":"PACKS","bucket_name":"muse-avatar-packs"}],
+  "r2_buckets": [{"binding":"PACKS","bucket_name":"muse-watch-relay-art"}],
   "durable_objects": {"bindings":[
     {"name":"ENGINE","class_name":"Voice"},
     {"name":"ROOM","class_name":"Room"}

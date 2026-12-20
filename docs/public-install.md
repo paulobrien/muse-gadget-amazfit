@@ -1,40 +1,57 @@
-# Public installation plan
+# Hosting and recovery
 
-**Preview status.** Muse 0.6.0 implements both watch targets and per-model Zepp settings. The [current setup](setup.md) still needs a local PC. The Cloudflare button and independent hardware migration tests are outstanding. Keep both existing installations available until a separate test relay and clean Zepp install pass the checks below.
+Start with the [installation steps](../README.md#install-and-test). The [Deploy to Cloudflare button](https://developers.cloudflare.com/workers/platform/deploy-buttons/) copies the [voice directory](../voice/README.md) into a new Git repository. Keep the full watch checkout on the PC for Zepp previews. The button does not install a mini app, create a Zepp login or approve Muse on your behalf.
 
-## What a new owner should do
+## Verify the deployment
 
-1. Click **Deploy to Cloudflare** in the public README. Review the paid services and deploy into their own account. The owner gets a relay URL and instructions for claiming the deployment.
-2. Install **Muse** for their watch. In the Zepp phone app, open Muse settings, paste the relay URL and tap **Test connection**. Show the verified host and whether the relay is compatible. Save only after explicit confirmation.
-3. Open an owner-approved, short-lived link window and compare the watch and owner codes. The URL alone gives no access. Complete the separate Muse gadget approval. Keep a desktop Bluetooth helper until a supported simpler authorisation path is proven.
-4. Ask a question and hear the reply. An existing owner can update software without rotating keys or repeating either approval.
+- In Workers & Pages, open your new Worker. Check the production URL and the latest build. The Worker should have `ROOM` and `ENGINE` Durable Object bindings, a single `Voice` [container](https://developers.cloudflare.com/containers/guides/deploy/) and a private `PACKS` bucket. The defaults are `muse-watch-relay` and `muse-watch-relay-art`. Use fresh resources for a new owner.
+- If you missed the secret prompt, go to **Settings → Variables and Secrets**, add a **Secret** named `RELAY_KEYS` with the original 128 characters from setup and deploy the change. Use a Worker runtime secret. Keep it out of Git, plain-text variables, build logs and Zepp.
+- Open the production HTTPS `workers.dev` address in a browser. A 503 with **Relay setup incomplete** means the key or a binding is missing or invalid. A working landing page checks the configuration. The first voice request also tests the container and Muse connection.
+- Set an [R2 lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) on the private bucket for the prefix `v1/idle/` with deletion after 30 days. Check the prefix before saving. It applies to those objects only. Keep public access off.
+- The wizard checks the public `/health` fingerprint against the saved key before sending an administrative request. This catches a mistyped address. Verify that you control the Worker in your own dashboard. Use the bare production URL without a path, query, credentials or redirect.
 
-## One app with two targets
+## Keys and data
 
-[Zepp's manifest](https://docs.zepp.com/docs/reference/app-json/) supports multiple targets. Use a single owned app ID, launcher name and version, with separate device sources, assets and layout tests. Keep the 466 × 466 round Active 3 Premium layout and 432 × 514 rectangular Bip Max layout. Use one setup flow and shared voice, avatar and phone code. Each watch still receives its matching device build.
+| Value | Where it belongs |
+| --- | --- |
+| Relay setup key | Password manager, masked desktop tool and Cloudflare Worker secret. Its first half authorises administration. Its second half encrypts the device record. |
+| Worker URL | Your own desktop tool and the model's Zepp settings. Anyone who knows the URL can reach the public health endpoint. |
+| 12-character code | Compare on watch and PC only, during an owner-initiated five-minute window. |
+| Muse SDK token | Masked Windows prompt during Bluetooth setup. The relay receives the resulting gadget credentials. |
 
-The package checker verifies both targets, permissions, settings, endpoint handling and assets. Muse Lab remains available as a previous installation. Keep an isolated lab build for regression testing. Verify app ID ownership, vendor, branding and distribution rights before release.
+The approved phone keeps a credential for that host. The relay stores its fingerprint and the encrypted Muse device record in the Room Durable Object. Audio and responses pass through the relay in memory. The relay retains numeric turn timing and avatar event summaries separately from artwork. See [timing fields](relay.md#private-timing-report). Cloudflare account administrators control the code and secrets. Treat access to the account and connected build repository as privileged. Protect the clipboard when copying the setup key.
 
-Treat the move from Muse Lab as a separate install. Preserve the working lab app until the new app has played a reply. Test whether Zepp shares settings between watches on one phone. Do not assume a new ID preserves the old bearer or that one relay supports concurrent users. Provide an owner-approved migration or a fresh relay. The Bip wizard can explicitly approve a second companion without replacing the original. Start with one owner and one authorised Zepp companion per relay. If both watches need independent credentials, support explicitly approved device slots and individual revocation before enabling that use case.
+## Resume, update or retire
 
-## Choose the relay on the phone
+Reopen `.\voice\Setup.cmd` with the **original** key and production URL to resume an interrupted setup. A phone approval survives a failed Bluetooth attempt. The [Bluetooth guide](windows-bluetooth.md) covers the Ubuntu fallback. If a phone already owns the link, the wizard will not silently replace it. There is no automatic key recovery or phone transfer.
 
-Register a [Zepp Settings App](https://docs.zepp.com/docs/guides/framework/app-settings/register/) on both targets and pass configuration through [settingsStorage](https://docs.zepp.com/docs/reference/app-settings-api/settings-storage/). Use a blank default and show the full destination before approval. Never ship a maintainer endpoint or ask for an admin key, vault key or Muse token in Zepp.
+For watch updates, use the same model and app ID and install a fresh preview over the existing app. For relay updates, review the changes in the project's `voice/` directory before bringing them into the root of your connected copy. Keep the Worker name, Durable Object migrations, bucket and secret intact. Deploy while idle. A new deployment can interrupt a call. Older `Deploy.ps1` installations should continue using the [manual profiles](setup.md).
 
-- Initially accept a single HTTPS Workers origin. Reject credentials, paths other than the root, query strings, fragments, unexpected ports and redirects. Confirm how Zepp handles redirects and host permissions on hardware before enabling custom destinations.
-- Introduce a public, versioned capability check. Today's `/health` only returns a version. Test without credentials, audio or artwork. A successful check means reachable and compatible. It does not verify ownership.
-- Remove the hostname test in `app-side/relay.js` that selects lab behaviour and the bearer storage key. Bind credentials, outstanding requests, cached avatars, follow-up sessions and timers to the approved relay and installation. Apply this to normal requests and portrait downloads.
-- Before switching, end any call, cancel pending work, clear the previous account's cached data and require fresh owner approval. A failed URL test should leave the working configuration untouched. Test that no old credential or recording ever goes to the new endpoint.
+If you lose a phone or suspect compromise, disable public access to the Worker, including any routes, and stop its automated deployments. Revoke the gadget from Muse where available. Removing the app alone leaves the relay active. If retiring the deployment, remove its dedicated Worker, container and stored objects after checking for shared resources. Review billing and remove any remaining private R2 artwork. A new key cannot decrypt an existing pairing. Use a fresh deployment and repeat both approvals if the key is lost.
 
-## Deploy to Cloudflare
+## Test the template
 
-The [official button](https://developers.cloudflare.com/workers/platform/deploy-buttons/) supports public Git repositories, R2, Durable Objects and secret prompts. [Workers Builds can build and deploy Dockerfiles](https://developers.cloudflare.com/containers/guides/deploy/). Confirm the combined flow on a clean account before publishing a live button. It still requires a Cloudflare login, [Workers Paid](https://developers.cloudflare.com/containers/platform/pricing/) and user confirmation.
+Use Node 24, Git, PowerShell 7, Docker with Linux containers and Python 3.13. From the full project root, run the following with a clean checkout. The tests use synthetic data. Staging fetches the pinned SDK and Docker downloads build dependencies.
 
-- Prepare a self-contained relay template. A button targeting a subdirectory treats it as the repository root. The watch root's npm build runs Zeus. The current `voice/Dockerfile` needs an ignored `.sdk` tree generated by Windows PowerShell. Fetch and verify the pinned upstream revision and include its licence in the hosted build without depending on a local checkout.
-- Provision one Worker, its Room and Voice Durable Objects, the voice Container and a private R2 bucket. Verify migrations, `workers.dev` availability, container readiness and a 30-day expiry policy for `v1/idle/`. Explicitly guide the owner through any step the button cannot automate.
-- Establish unique ADMIN and VAULT secrets per installation. Plan secure first-run ownership, recovery and updates before enabling links. Never grant ownership to the first visitor or include reusable credentials in URLs. The desktop tools currently expect fixed Worker names and local key files. A button deployment must provide a separate authenticated way to open the comparison window and provision the Muse identity.
-- Test an update without losing credentials or avatar storage. Document costs, revocation, recovery after phone loss and removal of the Worker, container and stored data.
+```powershell
+npm ci --prefix voice
+npm test
+py -3.13 -m venv .local/pair-venv
+.local/pair-venv/Scripts/python.exe -m pip install -r voice/requirements-win.txt
+./voice/Stage.ps1
+.local/pair-venv/Scripts/python.exe -B -m unittest discover -s voice -p test_relay_setup.py
+.local/pair-venv/Scripts/python.exe -B -m unittest discover -s voice -p test_bip.py
+.local/pair-venv/Scripts/python.exe -B -m unittest discover -s voice -p test_pair.py
+Push-Location voice
+try {
+    ./node_modules/.bin/wrangler.cmd deploy --dry-run --outdir .local/dry-run
+    docker build -t muse-watch-test:local .
+    Get-Content -Raw test_audio.py | docker run --rm --network none -i muse-watch-test:local python -B -
+    Get-Content -Raw test_portrait.py | docker run --rm --network none -i muse-watch-test:local python -B -
+    Get-Content -Raw test_stream.py | docker run --rm --network none -i muse-watch-test:local python -B -
+} finally {
+    Pop-Location
+}
+```
 
-## Release gate
-
-Use a clean Cloudflare account, a phone without existing Zepp state and a PC without local keys. Verify both watch models, code mismatch and expiry, wrong relay, interrupted setup, relaunch, a spoken reply, avatar receipt and switching between watches. Confirm no account-specific host, personal media, secret, QR or private deployment data is present in the public history or packages. Track outstanding work in the [backlog](../BACKLOG.md).
+For release testing, repeat the dry run using just the versioned contents of `voice/` in a new folder. Wrangler warns about the legacy container scheduling policy in this configuration. Recheck the supported migration before upgrading Wrangler. A local dry run verifies packaging only. The [release checklist](../BACKLOG.md) tracks the remaining hosted build, expiry, upgrade and independent pairing tests.

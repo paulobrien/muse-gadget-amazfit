@@ -30,7 +30,7 @@ async function setup(idle=false) {
     './sheets.js': read('sheets.js'),
     './vault.js': read('vault.js'),
     './history.js': read('history.js'),
-    'cloudflare:workers': 'export class DurableObject { constructor(ctx) { this.ctx=ctx } }',
+    'cloudflare:workers': 'export class DurableObject { constructor(ctx,env) { this.ctx=ctx; this.env=env } }',
     '@cloudflare/containers': 'export class Container {} export function getContainer() { throw Error() }'
   }
   await worker.link(name => new SourceTextModule(modules[name], {context}))
@@ -47,11 +47,62 @@ async function setup(idle=false) {
       headers:{Authorization:'Bearer '+key},body:JSON.stringify(body)}))
     return res.json()
   }
-  if (idle) return {room,timers,storage,key,post,worker,readTurn:worker.namespace.readTurn}
+  async function template() {
+    const module = new SourceTextModule(read('hosted.js'),{context})
+    await module.link(name => name==='./index.js' ? worker : new SourceTextModule(modules[name],{context}))
+    await module.evaluate()
+    return module.namespace
+  }
+  if (idle) return {room,timers,storage,key,post,worker,template,readTurn:worker.namespace.readTurn}
   const job = await post('turn',{audio:'input'})
   assert.ok(job.id)
   return {room, timers, complete, get:() => post('result',job), post}
 }
+
+test('hosted relay checks configuration, proves ownership and requires explicit phone approval',async()=>{
+  const {template}=await setup(true)
+  const {default:entry,Room}=await template()
+  const admin='ab'.repeat(32), vaultKey='cd'.repeat(32)
+  const storage=new Map()
+  storage.put=storage.set
+  const env={RELAY_KEYS:admin+vaultKey,PACKS:{},ENGINE:{},ROOM:{
+    idFromName:name=>name,get:name=>{assert.equal(name,'watch');return room}
+  }}
+  const room=new Room({storage},env)
+  const health=new Request('https://test/health')
+  for (const invalid of [undefined,'',admin,admin+admin,'0'.repeat(64)+vaultKey,'x'.repeat(128)]) {
+    assert.equal((await entry.fetch(health,{...env,RELAY_KEYS:invalid})).status,503)
+  }
+  for (const binding of ['ROOM','PACKS','ENGINE'])
+    assert.equal((await entry.fetch(health,{...env,[binding]:null})).status,503)
+  const info=await (await entry.fetch(health,env)).json()
+  assert.equal(info.owner,await digest(admin))
+  assert.equal(info.service,'muse-watch-relay')
+  assert.ok(!JSON.stringify(info).includes(admin) && !JSON.stringify(info).includes(vaultKey))
+  async function post(path,token,data={},http=200) {
+    const body=JSON.stringify(data)
+    const response=await entry.fetch(new Request('https://test/'+path,{method:'POST',
+      headers:{Authorization:'Bearer '+token,'Content-Length':String(body.length)},body}),env)
+    assert.equal(response.status,http,path)
+    if (http===200) return response.json()
+  }
+  const phone=await post('link','')
+  await post('admin/check',phone.key,{},403)
+  await post('admin/phone',admin,{code:phone.code},403)
+  const check=()=>post('status',phone.key,{setup:true})
+  assert.equal((await check()).step,'computer')
+  const {id}=await post('admin/setup',admin,{step:'open'})
+  assert.equal((await check()).code,phone.code)
+  assert.equal((await post('admin/setup',admin,{id,step:'poll'})).code,phone.code)
+  assert.equal(storage.has('phone'),false)
+  await post('admin/setup',admin,{id,step:'approve',code:phone.code})
+  assert.equal((await check()).step,'muse')
+  const device={node_id:'node',access_token:'mock',refresh_token:'mock',api_url_v2:'',noise_host:'',vm_id:'vm'}
+  await post('admin/pair',admin,device)
+  assert.equal(storage.get('device').access_token,undefined)
+  assert.deepEqual(await vault(vaultKey,null,storage.get('device')),device)
+  assert.equal((await check()).step,'ready')
+})
 
 test('only changed 224px avatars opt into a separate authenticated still',async()=>{
   const {room,key,post}=await setup(true)
