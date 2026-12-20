@@ -6,10 +6,10 @@ Ask your Muse a question from an **Active 3 Premium** or **Bip Max** and hear th
 
 | Current preview | Watch | Start here after installation |
 | --- | --- | --- |
-| Muse 0.6.0 | Active 3 Premium | [Approve the phone, then pair Muse](docs/setup.md#active-3-premium) |
-| Muse 0.6.0 | Bip Max | [Run the two-step PC wizard](docs/bip-max.md) |
+| Muse 0.6.1 | Active 3 Premium | [Approve the phone, then pair Muse](docs/setup.md#active-3-premium) |
+| Muse 0.6.1 | Bip Max | [Run the two-step PC wizard](docs/bip-max.md) |
 
-One app ID now covers both models. Choose your own relay in Zepp settings. The hardware voice results above are from Active 0.5.12 and Muse Lab 0.5.13. Keep those installs until you verify 0.6.0. See the [public installation plan](docs/public-install.md) for the remaining Cloudflare deployment work. See the [release checklist](BACKLOG.md) for outstanding tests.
+One app ID now covers both models. Choose your own relay in Zepp settings. The hardware voice results above are from Active 0.5.12 and Muse Lab 0.5.13. On Bip Max, 0.6.1 uses a native 224-pixel crop for downloaded frames. Version 0.6.0 could show parts of adjacent frames. See the [public installation plan](docs/public-install.md) for the remaining Cloudflare deployment work. See the [release checklist](BACKLOG.md) for outstanding tests.
 
 Keep the phone nearby with an internet connection. The watch records questions up to 30 seconds, shows timing and transfer speeds, and can start playing replies at a suitable pause. Tap the avatar for sparkles. The side lights indicate listening, thinking and playback.
 

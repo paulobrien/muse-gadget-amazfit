@@ -8,7 +8,7 @@ This is a developer preview for one owner per relay. You need your own Cloudflar
 
 | | Active 3 Premium | Bip Max |
 | --- | --- | --- |
-| Watch launcher | Muse 0.6.0 | Muse 0.6.0 |
+| Watch launcher | Muse 0.6.1 | Muse 0.6.1 |
 | Worker name | `muse-watch-voice` | `muse-watch-bip-max` |
 | Default private R2 bucket | `muse-avatar-packs` | `muse-watch-bip-max` |
 | Local profile folder | `WatchVoice` | `WatchVoiceBip` |

@@ -85,17 +85,15 @@ test('Bip Max centres the avatar, controls and progress ring within 432 by 514',
 })
 
 
-test('Bip viewport keeps twelve scaled frames aligned and a drag changes volume',async()=>{
+test('Bip native image clips twelve frames without relying on GROUP and a drag changes volume',async()=>{
   const timers=new Map(), hooks={}, levels=[]
-  let group,cell
+  let cell
   const api={widget:{IMG:1,GROUP:2},prop:{MORE:1,VISIBLE:2},
     event:{CLICK_DOWN:1,MOVE:2,CLICK_UP:3},align:{},anim_status:{},
     getImageInfo:()=>({width:672,height:896}),
     createWidget(kind,options) {
-      if (kind!==2) return {setProperty(){}}
-      group=options
-      return {setProperty(){},addEventListener(id,cb){hooks[id]=cb},
-        createWidget(){ return {setProperty(k,v){if(k===1)cell=v}} }}
+      assert.equal(kind,1)
+      return {setProperty(k,v){if(k===1)cell=v},addEventListener(id,cb){hooks[id]=cb}}
     }}
   const context=createContext({setInterval:(fn,ms)=>{timers.set(ms,fn);return ms},clearInterval:ms=>timers.delete(ms)})
   const code=readFileSync(new URL('../lib/view.js',import.meta.url),'utf8')
@@ -107,13 +105,14 @@ test('Bip viewport keeps twelve scaled frames aligned and a drag changes volume'
   await m.evaluate()
   const view=m.namespace.portrait(n=>n==null?50:(levels.push(n),n),()=>{})
   view.display('idle',224)
-  assert.equal(group.x+group.w/2,216)
-  assert.equal(group.w,264)
   for(let i=0;i<12;i++){
-    assert.equal(cell.w,792)
-    assert.equal(cell.h,1056)
-    assert.equal(cell.auto_scale,true)
-    assert.equal(-cell.x-3*cell.y,i*264)
+    assert.equal(cell.x+cell.w/2,216)
+    assert.ok(cell.y>=48 && cell.y+cell.h<=272)
+    assert.equal(cell.w,224)
+    assert.equal(cell.h,224)
+    assert.ok(!cell.auto_scale)
+    assert.equal(-cell.pos_x,(i%3)*224)
+    assert.equal(-cell.pos_y,Math.floor(i/3)*224)
     timers.get(250)()
   }
   hooks[1]({x:80,y:100})
