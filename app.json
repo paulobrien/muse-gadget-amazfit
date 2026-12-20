@@ -5,8 +5,8 @@
     "appName": "Muse",
     "appType": "app",
     "version": {
-      "name": "0.5.12",
-      "code": 52
+      "name": "0.6.0",
+      "code": 60
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",
@@ -29,14 +29,20 @@
       "module": {
         "page": {
           "pages": [
+            "page/setup",
             "page/index"
           ]
         },
         "app-service": {
-          "services": ["app-service/hourly"]
+          "services": [
+            "app-service/hourly"
+          ]
         },
         "app-side": {
           "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
         }
       },
       "platforms": [
@@ -58,6 +64,34 @@
         }
       ],
       "designWidth": 466
+    },
+    "bip-max": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/setup",
+            "page/index"
+          ]
+        },
+        "app-service": {
+          "services": [
+            "app-service/hourly"
+          ]
+        },
+        "app-side": {
+          "path": "app-side/bip"
+        },
+        "setting": {
+          "path": "setting/bip"
+        }
+      },
+      "platforms": [
+        {
+          "name": "bip-max",
+          "deviceSource": 11206915
+        }
+      ],
+      "designWidth": 432
     }
   },
   "i18n": {

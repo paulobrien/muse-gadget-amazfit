@@ -1207,3 +1207,44 @@ test('Bip Max linking requires an open admin window, exact comparison and no exi
   assert.equal((await status()).step,'ready')
   assert.equal((await post('admin/check',{})).setupProfile,'bip-max')
 })
+
+test('second Bip link requires admin comparison and preserves the primary and device',async()=>{
+  const {room,storage,key,post}=await setup(true)
+  const other='2'.repeat(64)
+  const before=storage.get('device')
+  const invoke=async (token,path='status',data={setup:true})=>{
+    const r=await room.fetch(new Request('https://test/'+path,{method:'POST',
+      headers:{authorization:'Bearer '+token},body:JSON.stringify(data)}))
+    return r.json()
+  }
+  const add=()=>post('admin/setup',{step:'addCompanion'})
+  const approve=(id,code)=>post('admin/setup',{step:'approve',id,code})
+  const code=(await digest(other)).slice(0,12)
+  room.env={}
+  assert.ok((await add()).error)
+  room.env={SETUP_PROFILE:'bip-max'}
+  assert.equal((await invoke(other)).step,'other')
+  assert.ok((await invoke(other,'avatar-event',{action:'cached'})).error)
+  const first=await add()
+  assert.equal((await invoke(key)).step,'ready')
+  assert.equal((await invoke(other)).code,code)
+  assert.ok((await approve(first.id,'bad')).error)
+  room.setup.until=0
+  assert.ok((await approve(first.id,code)).error)
+  assert.equal(storage.has('companion'),false)
+  const second=await add()
+  assert.equal((await invoke(other)).step,'compare')
+  assert.equal((await invoke('3'.repeat(64))).step,'other')
+  assert.equal((await approve(second.id,code)).ok,true)
+  assert.ok((await approve(second.id,code)).error)
+  assert.equal((await invoke(other)).step,'ready')
+  assert.equal((await invoke(key)).step,'ready')
+  assert.ok((await add()).error)
+  assert.equal(storage.get('phone'),await digest(key))
+  assert.equal(storage.get('companion'),await digest(other))
+  assert.equal(storage.get('device'),before)
+  assert.equal((await post('admin/check',{})).companion,true)
+  assert.equal((await post('admin/setup',{step:'removeCompanion'})).ok,true)
+  assert.equal((await invoke(other)).step,'other')
+  assert.equal((await invoke(key)).step,'ready')
+})

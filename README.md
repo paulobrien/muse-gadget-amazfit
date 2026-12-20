@@ -6,10 +6,10 @@ Ask your Muse a question from an **Active 3 Premium** or **Bip Max** and hear th
 
 | Current preview | Watch | Start here after installation |
 | --- | --- | --- |
-| Muse 0.5.12 | Active 3 Premium | [Approve the phone, then pair Muse](docs/setup.md#active-3-premium) |
-| Muse Lab 0.5.13 | Bip Max | [Run the two-step PC wizard](docs/bip-max.md) |
+| Muse 0.6.0 | Active 3 Premium | [Approve the phone, then pair Muse](docs/setup.md#active-3-premium) |
+| Muse 0.6.0 | Bip Max | [Run the two-step PC wizard](docs/bip-max.md) |
 
-These are single-owner developer previews with separate app IDs and deployments. Use your own Worker and build your own QR. The [public installation plan](docs/public-install.md) covers one Muse app, a Cloudflare deploy button and relay settings in Zepp. See the [release checklist](BACKLOG.md) for outstanding tests.
+One app ID now covers both models. Choose your own relay in Zepp settings. The hardware voice results above are from Active 0.5.12 and Muse Lab 0.5.13. Keep those installs until you verify 0.6.0. See the [public installation plan](docs/public-install.md) for the remaining Cloudflare deployment work. See the [release checklist](BACKLOG.md) for outstanding tests.
 
 Keep the phone nearby with an internet connection. The watch records questions up to 30 seconds, shows timing and transfer speeds, and can start playing replies at a suitable pause. Tap the avatar for sparkles. The side lights indicate listening, thinking and playback.
 
@@ -66,7 +66,7 @@ If the watch reports **Volume unavailable**, try dragging during playback. Firmw
 ## Install and test
 
 1. [Deploy, install and pair your model](docs/setup.md). Keep the watch connected to Zepp. **Phone linked** confirms only the first approval.
-2. Open **Muse** on the Active or **Muse Lab** on the Bip Max. Look for **Speak**. If the Bip Max setup page remains open, tap **Check again**. Check [saved approvals](voice/README.md#first-use) before repeating setup.
+2. Open **Muse** on either watch. Look for **Speak**. If the Bip Max setup page remains open, tap **Check again**. Check [saved approvals](voice/README.md#first-use) before repeating setup.
 3. Before trying voice, end other Muse calls. A new voice session can replace an existing call. Tap **Speak** and speak. **Stop & send** sends your question immediately after the recording is saved. At 30 seconds the watch stops and sends automatically. **Cancel** during recording discards the clip without sending it.
 4. Keep both apps open. The reply plays automatically. Tap **Speak** to respond, or **Replay** to listen again. **Cancel** stops further watch transfers and playback. It cannot recall an uploaded question.
 5. Tap **Done** to erase the local question and reply and return to Speak. You can start another question without reopening Muse. Closing the app and opening it also attempt cleanup.
@@ -158,7 +158,7 @@ Since 0.4.18, once playback starts, the watch sends its transfer rates and wait 
 
 The commands below build Active 3 Premium. For Bip Max, follow the [model-specific commands](docs/setup.md#2-deploy-and-install-your-own-preview).
 
-This project uses Node.js 24, PowerShell 7 and Zeus CLI 1.9.3. Run these commands from the project directory. For a new checkout, follow [relay setup](voice/README.md) before building. Deployment creates the ignored public URL module `app-side/endpoint.js`.
+This project uses Node.js 24, PowerShell 7 and Zeus CLI 1.9.3. Run these commands from the project directory. For a new checkout follow [relay setup](voice/README.md). Building uses no account-specific URL or local key files.
 
 ```powershell
 npm install -g @zeppos/zeus-cli@1.9.3
@@ -170,7 +170,7 @@ npm run check:build
 
 The 124 × 124 launcher icon uses [Muse’s web logo](https://muse.ai/images/favicon/app-squiggle.svg) on a white disc. This is an independent watch app. Edit `scripts/icon.svg` and run `npm run icon` to regenerate it. Keep the app ID unchanged when upgrading from Muse Mic.
 
-The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It extracts `dist/Muse-0.5.12.zpk` from `dist/Muse.zab`.
+The build uses esbuild to convert newer syntax in the staged ZML files to ES2019 for the preview compiler. The integration test uses the same conversion and Node's experimental VM modules to run the actual Zepp library in two isolated runtimes with mock hardware. The package checker validates both manifests, their matching versions, the permissions and phone service, the watch assets and all four Active 3 Premium targets. It checks both targets and extracts the requested package, for example `dist/Muse-0.6.0.zpk` from `dist/Muse.zab`.
 
 Artwork generation uses the Sharp dependency included with the global Windows Zeus installation, or a local installation of Sharp. For a personal build on Windows, put FFmpeg on PATH or set the FFMPEG environment variable to its full path. Use a white-background exported idle MP4 of at least five seconds.
 

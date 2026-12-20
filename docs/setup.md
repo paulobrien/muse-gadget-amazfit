@@ -8,14 +8,14 @@ This is a developer preview for one owner per relay. You need your own Cloudflar
 
 | | Active 3 Premium | Bip Max |
 | --- | --- | --- |
-| Watch launcher | Muse 0.5.12 | Muse Lab 0.5.13 |
+| Watch launcher | Muse 0.6.0 | Muse 0.6.0 |
 | Worker name | `muse-watch-voice` | `muse-watch-bip-max` |
 | Default private R2 bucket | `muse-avatar-packs` | `muse-watch-bip-max` |
 | Local profile folder | `WatchVoice` | `WatchVoiceBip` |
-| Generated phone endpoint | `app-side/endpoint.js` | `app-side/endpoint.bip.js` |
+| Zepp settings label | Active 3 Premium relay | Bip Max relay |
 | Setup tool | `authorise.py` then `pair_watch.py` | `Bip Max Setup.cmd` |
 
-The current apps have different IDs and compile in the relay URL. A QR from someone else points at their relay. You cannot change the URL in Zepp yet. [One app and a deployment button](public-install.md) are planned.
+Both targets use Muse app ID 1074936. Each has separate settings and link storage. A preview contains no preset Worker address. The [deployment button](public-install.md) is still planned. Existing Muse Lab testers should use the [additional link](bip-max.md#upgrade-from-muse-lab) instead of pairing again.
 
 Use Windows 11, PowerShell 7, Git, Node 24, Python 3.13 with Tk, Docker Desktop running Linux containers and a Bluetooth adapter capable of BLE peripheral advertising. The phone needs Zepp connected to your watch and Muse signed in. Have your [Muse SDK token](https://gadgets.muse.ai/) available privately. You can use the same phone for both apps.
 
@@ -33,7 +33,7 @@ npm install -g @zeppos/zeus-cli@1.9.3
 zeus login
 ```
 
-3. Build, check and generate a preview for **one** model. The preview command uploads a fresh build including bundled source and your Worker URL to Zepp. Keep the QR private. The development IDs are for testing. Check for an existing install before replacing it.
+3. Build, check and generate a preview for **one** model. The preview command uploads a fresh build including bundled source to Zepp. Keep the QR private. The development IDs are for testing. Check for an existing install before replacing it.
 
 **Active 3 Premium**
 
@@ -55,11 +55,15 @@ npm run preview:bip
 
 ## 3. Link your phone and Muse
 
+Open **Muse** on your watch, then open the installed app's settings in Zepp on your phone. Check the model shown. Enter your own HTTPS `workers.dev` address from `host.txt`, without paths, tokens or query strings. Tap **Test connection** and **Use this relay**. This checks the public health response without sending a credential. Verify ownership of the address yourself. Keep the watch app open or tap **Check again** if Zepp suspends the check.
+
+A phone credential locks to the saved host once generated. A different URL cannot use that credential. An upgrade from Active 0.5.12 may require approving a new phone code because the old token has no saved host. Keep the original Active install while testing on Bip Max.
+
 There are two approvals. The first authorises the Zepp companion to use your relay. The second gives the relay a Muse gadget identity. The 12-character code identifies the phone requesting access. Keep your SDK token for the separate masked Bluetooth prompt.
 
 ### Bip Max
 
-Follow the [Muse Lab wizard](bip-max.md). It handles both approvals. Return here for the [first voice test](#4-test-a-real-reply). **Do not run the Active tools for Muse Lab.** They address a different relay.
+Follow the [Bip Max wizard](bip-max.md). It handles both approvals. Return here for the [first voice test](#4-test-a-real-reply). **Do not run the Active tools for Muse Lab.** They address a different relay.
 
 ### Active 3 Premium
 

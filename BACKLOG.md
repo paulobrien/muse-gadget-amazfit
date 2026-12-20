@@ -25,8 +25,11 @@ Freeze new user-facing features on the Active 3 Premium while testing. Prioritis
 
 Follow the [public installation plan](docs/public-install.md). Keep both working previews until migration has passed on hardware.
 
-- [ ] Build both device targets under one owned Muse identity. Test round and rectangular layouts and safe migration from Muse Lab.
-- [ ] Add a Zepp settings page for the relay URL, a credential-free connection test and explicit owner approval. Test switching hosts and watches without leaking tokens, cached avatars or pending audio.
+- [x] Build Muse 0.6.0 with both device targets, the original Active app ID and separate companion/settings profiles.
+- [ ] Confirm the 264px Bip avatar, touch, code comparison and dual-link migration on hardware. Check that the original Active and Lab installs still work.
+- [x] Add Zepp relay settings, a credential-free health check and explicit approval of a second Bip companion.
+- [ ] Test the phone settings lifecycle on both watches. Investigate safe relay changes after linking, including credentials, cached avatars and in-flight audio.
+- [ ] Investigate missing Muse Devices entries while registered and after idle. Both relays currently report the same Active model label and hold registration for around 75 seconds. Check model metadata and compare against an officially listed gadget before changing identities.
 - [ ] Prepare a self-contained Deploy to Cloudflare template. Stage the pinned SDK during the hosted build. Test Docker, Durable Objects, R2 expiry and updates on Workers Paid.
 - [ ] Design an authenticated owner claim and recovery flow independent of the local Windows key files. Test the two approvals without giving the watch administrative credentials.
 

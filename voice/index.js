@@ -117,7 +117,8 @@ export class Room extends DurableObject {
     if (path === '/admin/check') {
       const phone = await store.get('phone')
       // The short code becomes a full hash only when the approved phone reconnects.
-      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),last:this.last,
+      const companion=this.env?.SETUP_PROFILE==='bip-max' && !!(await store.get('companion'))
+      return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),companion,last:this.last,
         setupProfile:this.env?.SETUP_PROFILE==='bip-max'?'bip-max':'active',avatarProtocol:2,lastKnownChecks:true,retryTimers:true,active:!!(this.lock || this.job?.expires>Date.now() || this.chat?.until>Date.now() ||
           this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
     }
@@ -221,9 +222,20 @@ export class Room extends DurableObject {
       // The first candidate is pinned until it is accepted or dismissed.
       if (!lab) return reject()
       const existing=await store.get('phone')
-      if (existing || this.lock) return busy()
-      if (body.step==='open') {
-        this.setup={id:random(),until:Date.now()+300000}
+      if (this.lock) return busy()
+      if (body.step==='removeCompanion') {
+        if (this.job || this.chat) return busy()
+        this.setup=null
+        await store.delete('companion')
+        return send({ok:true})
+      }
+      // A separate, explicit admin window is required for a second app.
+      // Never replace the primary phone, even for a simultaneous request.
+      const extra=body.step==='addCompanion'
+      if (body.step==='open' || extra) {
+        if (extra ? (!current || !keyPattern.test(existing) || await store.get('companion')) : !!existing) return busy()
+        if (this.lock) return busy()
+        this.setup={extra,id:random(),until:Date.now()+300000}
         return send({id:this.setup.id})
       }
       const window=this.setup
@@ -235,7 +247,9 @@ export class Room extends DurableObject {
       this.setup=null
       this.lock=true
       try {
-        await store.put('phone',window.phone)
+        const slot=window.extra?'companion':'phone'
+        if (await store.get(slot) || (window.extra && (!current || !existing || window.phone===existing))) return busy()
+        await store.put(slot,window.phone)
         return send({ok:true})
       } finally { this.lock=false }
     }
@@ -260,7 +274,10 @@ export class Room extends DurableObject {
     }
     const fingerprint = await digest(token(req))
     const code = fingerprint.slice(0,12)
-    const allowed = await store.get('phone')
+    const primary=await store.get('phone')
+    const secondary=lab && primary && primary!==fingerprint && await store.get('companion')===fingerprint
+    const phoneSlot=secondary?'companion':'phone'
+    const allowed=secondary?fingerprint:primary
     if (path === '/conversation') {
       if (!current || allowed!==fingerprint || !this.chat || this.chat.user!==fingerprint ||
           this.chat.id!==body.id || !['ready','speak','done'].includes(body.action)) return reject()
@@ -307,7 +324,7 @@ export class Room extends DurableObject {
         const extra=body.extra===true, info={}
         this.motionRefresh=this.updateMotion(current,body.parent,info,false,extra).finally(()=>{ this.motionRefresh=null })
         const revision=await this.motionRefresh
-        if (await store.get('phone') !== fingerprint) return reject()
+        if (await store.get(phoneSlot) !== fingerprint) return reject()
         log(revision ? 'ready' : 'pending')
         return send({revision,motion:true,edge:224,...(extra ? {extra:true,mask:info.motionMask} : {})})
       }
@@ -320,7 +337,7 @@ export class Room extends DurableObject {
       }
       const {id,lastKnown}=await this[pending]
       const pic = edge===224 ? this.largePicture : this.picture
-      if (await store.get('phone') !== fingerprint) return reject()
+      if (await store.get(phoneSlot) !== fingerprint) return reject()
       let extra
       if (body.extras===true && edge===224 && id) {
         const saved=await store.get('lastPortrait')
@@ -330,18 +347,18 @@ export class Room extends DurableObject {
       if (body.preview===true && edge===224 && id && pic?.id===id &&
           (id!==body.revision || body.test===true)) {
         preview=(await this.previewFor(pic))?.id
-        if (await store.get('phone') !== fingerprint) return reject()
+        if (await store.get(phoneSlot) !== fingerprint) return reject()
       }
       const details=body.outfitInfo===true && edge===224 ? await this.outfitInfo(id) : {}
       if (body.outfitInfo===true && lastKnown) details.lastKnown=true
-      if (await store.get('phone')!==fingerprint) return reject()
+      if (await store.get(phoneSlot)!==fingerprint) return reject()
       log(!id ? 'pending' : preview ? 'previewReady' : id===body.revision ? 'current' : 'ready')
       return send({revision:id,extra,preview,...details,edge:edge===224 ? edge : undefined,palette:body.theme===true && pic?.id===id ? pic.palette : undefined})
     }
     if (lab && path==='/status' && body.setup===true) {
       if (allowed===fingerprint) return send({step:current?'ready':'muse'})
-      if (allowed) return send({step:'other'})
       const window=this.setup
+      if (allowed && !(window?.extra && Date.now()<window.until)) return send({step:'other'})
       if (!window || Date.now()>=window.until) return send({step:'computer'})
       if (!window.phone) window.phone=fingerprint
       return window.phone===fingerprint ? send({step:'compare',code}) : send({step:'other'})

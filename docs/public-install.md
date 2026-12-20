@@ -1,6 +1,6 @@
 # Public installation plan
 
-**Proposed design.** The [current setup](setup.md) still uses two preview builds, a local PC and a deployment-specific endpoint. Keep both existing installations available until a separate test relay and clean Zepp install pass the checks below.
+**Preview status.** Muse 0.6.0 implements both watch targets and per-model Zepp settings. The [current setup](setup.md) still needs a local PC. The Cloudflare button and independent hardware migration tests are outstanding. Keep both existing installations available until a separate test relay and clean Zepp install pass the checks below.
 
 ## What a new owner should do
 
@@ -13,9 +13,9 @@
 
 [Zepp's manifest](https://docs.zepp.com/docs/reference/app-json/) supports multiple targets. Use a single owned app ID, launcher name and version, with separate device sources, assets and layout tests. Keep the 466 × 466 round Active 3 Premium layout and 432 × 514 rectangular Bip Max layout. Use one setup flow and shared voice, avatar and phone code. Each watch still receives its matching device build.
 
-The current build script replaces the Active target and app ID for Muse Lab. Replace this split in the public build and update the package checks for both targets, permissions, settings, endpoint handling and assets. Keep an isolated lab build for regression testing. Verify app ID ownership, vendor, branding and distribution rights before release.
+The package checker verifies both targets, permissions, settings, endpoint handling and assets. Muse Lab remains available as a previous installation. Keep an isolated lab build for regression testing. Verify app ID ownership, vendor, branding and distribution rights before release.
 
-Treat the move from Muse Lab as a separate install. Preserve the working lab app until the new app has played a reply. Test whether Zepp shares settings between watches on one phone. Do not assume a new ID preserves the old bearer or that one relay supports concurrent users. Provide an owner-approved migration or a fresh relay. The current Bip wizard refuses to replace an approved phone. Start with one owner and one authorised Zepp companion per relay. If both watches need independent credentials, support explicitly approved device slots and individual revocation before enabling that use case.
+Treat the move from Muse Lab as a separate install. Preserve the working lab app until the new app has played a reply. Test whether Zepp shares settings between watches on one phone. Do not assume a new ID preserves the old bearer or that one relay supports concurrent users. Provide an owner-approved migration or a fresh relay. The Bip wizard can explicitly approve a second companion without replacing the original. Start with one owner and one authorised Zepp companion per relay. If both watches need independent credentials, support explicitly approved device slots and individual revocation before enabling that use case.
 
 ## Choose the relay on the phone
 

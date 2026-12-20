@@ -1,9 +1,10 @@
 import { MAX_QUESTION } from '../lib/packet.js'
 import { encode, decode, restoreQuestion, packLengths, restoreLengths } from '../lib/audio-wire.js'
-import { endpoint } from './endpoint.js'
+import { destination, remember, phoneStorage } from './endpoint-config.js'
 
-const bip=endpoint.startsWith('https://muse-watch-bip-max.')
-const KEY = bip ? 'voice-bip-v1' : 'voice-v1'
+// The origin is locked when a phone credential is created. Never read an
+// editable field between audio batches or during a background download.
+let endpoint, KEY
 let flight
 let expiry, preflight, receipt, conversation
 
@@ -102,7 +103,7 @@ function saveReceipt(f) {
 // Best-effort telemetry is separate from the audio and image payloads.
 function reportAvatar(key,job,action,bytes) {
   if (!job.origin) return
-  try { if (settings.settingsStorage.getItem(KEY)!==key) return } catch (_) { return }
+  try { if (phoneStorage().getItem(KEY)!==key) return } catch (_) { return }
   post('/avatar-event',key,{origin:job.origin,screen:job.screen,part:job.part,action,
     percent:job.percent,attempt:job.attempt,bytes,elapsedMs:Date.now()-job.started,
     dueMs:job.dueMs,lateMs:job.lateMs,skipped:job.skipped}).catch(()=>{})
@@ -419,21 +420,31 @@ function syncError(stage) {
 }
 
 export async function relay(msg) {
-  const storage = settings.settingsStorage
+  const storage = phoneStorage()
+  const route=destination(storage)
+  if (!route) return msg.op==='setup' ? {step:'settings'} : {stage:'link',error:'Set relay in Zepp'}
+  if (endpoint && endpoint!==route.url && (flight || updating || conversation || storage.getItem(KEY)))
+    return {error:'Reopen Muse'}
+  endpoint=route.url
+  KEY=route.key
   let key = storage.getItem(KEY)
   if (['avatar','avatarStatus','preflight','start'].includes(msg.op)) {
     cancelLookup()
     if (updating && updating.prefetch) updating.yielding=true
   }
-  if (msg.op==='setup' && bip) {
+  if (msg.op==='setup') {
     if (!key && !msg.begin) return {step:'computer'}
     if (!key) {
       const link=await post('/link')
       if (!id64(link.key)) throw Error('Setup unavailable')
-      storage.setItem(KEY,link.key)
+      remember(storage,route,link.key)
       key=link.key
     }
     const result=await post('/status',key,{setup:true})
+    // The original Active profile returns a code or ready instead of step.
+    if (result.ready===true) return {step:'ready'}
+    if (result.error==='Pair Muse') return {step:'muse'}
+    if (!result.step && result.code) return {step:'active',code:result.code}
     return {step:result.step,code:result.code}
   }
   if (msg.op==='avatarReceipt') {
@@ -502,7 +513,7 @@ export async function relay(msg) {
       const link = await post('/link')
       if (!/^[0-9a-f]{64}$/.test(link.key)) throw Error()
       storage.setItem(HINT,'')
-      storage.setItem(KEY, link.key)
+      remember(storage,route,link.key)
       key = link.key
     }
     const probe=preflight
@@ -653,9 +664,9 @@ async function refresh(key,msg,job) {
   const source={origin:job.origin,screen:job.screen}
   const fast=!job.background && !motion && msg.quickPreview===true &&
     /^[a-f0-9]{64}$/.test(msg.revision) && !msg.upgrade &&
-    freshFile(settings.settingsStorage,'muse-still-224-'+msg.slot+'.png',262144)
+    freshFile(phoneStorage(),'muse-still-224-'+msg.slot+'.png',262144)
   const note=action=>reportAvatar(key,{origin:job.origin,part:'preview',started:job.started},action)
-  const hint=!motion && !job.background && takeHint(settings.settingsStorage,msg,fast,note)
+  const hint=!motion && !job.background && takeHint(phoneStorage(),msg,fast,note)
   const lookup = bounded(post('/avatar',key,motion ? {...source,motion:true,parent:msg.parent,...(extra ? {extra:true} : {})} :
     {...source,revision:msg.revision,theme:true,edge:224,extras:true,outfitInfo:true,
       ...(job.preview || fast ? {preview:true,test:job.test} : {})}),60000)
@@ -674,7 +685,7 @@ async function refresh(key,msg,job) {
     }
   }
   const response = await lookup
-  if (settings.settingsStorage.getItem(KEY)!==key) {job.stage='busy';return}
+  if (phoneStorage().getItem(KEY)!==key) {job.stage='busy';return}
   if (!motion) job.extra=/^[a-f0-9]{64}$/.test(response.extra) ? response.extra : ''
   if (extra && (!response.extra || !Number.isInteger(response.mask) || response.mask<1 || response.mask>7)) {
     job.stage='pending'; return
@@ -714,7 +725,7 @@ async function refresh(key,msg,job) {
       reportAvatar(key,job,syncError(job.stage))
       if (job.stage!=='failed') return
     }
-    if (flight || settings.settingsStorage.getItem(KEY)!==key) {job.stage='busy';return}
+    if (flight || phoneStorage().getItem(KEY)!==key) {job.stage='busy';return}
   }
   if (!motion && job.preview && (job.test || revision!==msg.revision) && response.edge===224 &&
       /^[a-f0-9]{64}$/.test(response.preview) && response.preview!==revision) {
@@ -726,7 +737,7 @@ async function refresh(key,msg,job) {
     }
     job.delivered=job.stage==='sent'
     if (!['sent','download','failed','size','badPath','convertError'].includes(job.stage)) return
-    if (flight || conversation || settings.settingsStorage.getItem(KEY)!==key) {job.stage='busy';return}
+    if (flight || conversation || phoneStorage().getItem(KEY)!==key) {job.stage='busy';return}
   }
   await transferSheet(key,msg,job,response,false)
 }
@@ -758,8 +769,8 @@ async function transferSheet(key,msg,job,response,preview) {
       task.onFail = fail
     }),65000)
   }
-  const interrupted=()=>flight || (job.background && conversation) || settings.settingsStorage.getItem(KEY)!==key
-  const storage=settings.settingsStorage
+  const interrupted=()=>flight || (job.background && conversation) || phoneStorage().getItem(KEY)!==key
+  const storage=phoneStorage()
   const cacheKey='muse-native-v1-'+name
   const asset=preview ? response.preview : revision
   const deliver=async (path,size,cached)=>{

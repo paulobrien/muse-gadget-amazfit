@@ -126,14 +126,14 @@ function lights(kind,i) {
   return svg(72,108,scene)
 }
 
-export async function makeArt(dest, clip) {
+export async function makeArt(dest, clip, edge=224) {
   const folder = join(dest,'muse')
   mkdirSync(folder,{recursive:true})
   const data = clip ? decode(clip) : null
   for (let i=0;i<count;i++) {
     const input = data ? await portrait(data,i) : comet(i*Math.PI*2/count)
     const full=await sharp(moon).composite([{input}]).removeAlpha().png().toBuffer()
-    await sharp(full).resize(212,212).extend({top:6,left:6,bottom:6,right:6,
+    await sharp(full).resize(edge-12,edge-12).extend({top:6,left:6,bottom:6,right:6,
       background:'#000000'}).png().toFile(join(folder,'frame_'+i+'.png'))
   }
   for(const kind of ['calm','listen','think','speak','tap']){

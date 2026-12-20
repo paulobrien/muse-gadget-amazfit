@@ -1,18 +1,13 @@
 #requires -Version 7.2
 param([switch]$Personal,[switch]$BipMax)
 if ($Personal -and $BipMax) {throw 'No personal builds for Bip Max'}
-$expectedId=if ($BipMax) {20891} else {1074936}
-$label=if ($BipMax) {'Muse Lab'} else {'Muse'}
-$width=if ($BipMax) {432} else {466}
-$devices=if ($BipMax) {'11206915'} else {'10944768,10944769,10944771,10948867'}
-$pages=if ($BipMax) {'page/setup,page/index'} else {'page/index'}
+$expectedId=1074936
+$label='Muse'
+$pages='page/setup,page/index'
 $suffix = if ($BipMax) {'-bip'} elseif ($Personal) {'-personal'} else {''}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Get-Content -Raw -LiteralPath (Join-Path $root 'app.json') | ConvertFrom-Json
-if ($BipMax) {
-    $source.app.version = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'bip-version.json') | ConvertFrom-Json
-}
 $bundle = Get-Item -LiteralPath (Join-Path $root "dist/Muse$suffix.zab") -ErrorAction SilentlyContinue
 if (!$bundle) { throw 'Run npm run build first.' }
 
@@ -43,14 +38,22 @@ function Confirm-ZeppTargets($manifest) {
 $outer = [IO.Compression.ZipFile]::OpenRead($bundle.FullName)
 try {
     $manifest = Read-ZeppManifest $outer 'manifest.json'
-    if ($manifest.zpks.Count -ne 1) { throw 'Expected a single watch package.' }
-    $target = $manifest.zpks[0]
+    if ($manifest.zpks.Count -ne 2) { throw 'Expected both watch packages.' }
+    $models=$manifest.zpks | ForEach-Object {($_.platforms.deviceSource | Sort-Object) -join ','}
+    if (($models | Sort-Object) -join ';' -ne '10944768,10944769,10944771,10948867;11206915') { throw 'Wrong model set' }
+    $seen=@{}
+    foreach ($target in $manifest.zpks) {
+    $rect=$target.platforms.deviceSource -contains 11206915
+    $width=if ($rect) {432} else {466}
+    $devices=if ($rect) {'11206915'} else {'10944768,10944769,10944771,10948867'}
+    $entry=if ($rect) {'bip'} else {'index'}
+    $model=if ($rect) {'bip'} else {'active'}
     Confirm-ZeppTargets $target
     $bytes = Get-ZeppBytes $outer $target.name
     if ([Convert]::ToHexString([Security.Cryptography.MD5]::HashData($bytes)) -ne $target.md5) {
         throw 'Package checksum differs from the Zeus manifest.'
     }
-} finally { $outer.Dispose() }
+
 
 $package = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($bytes), 'Read')
 try {
@@ -64,11 +67,11 @@ try {
             $config.app.version.code -ne $source.app.version.code -or
             $config.designWidth -ne $width -or ($config.permissions -join ',') -cne 'device:os.mic,data:os.device.info,device:os.alarm' -or
             ($config.module.'app-service'.services -join ',') -ne 'app-service/hourly' -or
-            $config.module.'app-side'.path -ne 'app-side/index' -or
+            $config.module.'app-side'.path -ne "app-side/$entry" -or $config.module.setting.path -ne "setting/$entry" -or
             ($config.module.page.pages -join ',') -ne $pages) {
             throw 'Unexpected watch configuration.'
         }
-        if ($BipMax -and !$watch.GetEntry('page/setup.bin').Length) {throw 'Missing setup page'}
+        if (!$watch.GetEntry('page/setup.bin').Length) {throw 'Missing setup page'}
         foreach ($file in 'app.bin','app-service/hourly.bin','page/index.bin','assets/icon.png','assets/signal.png') {
             if (!$watch.GetEntry($file).Length) { throw "Missing or empty $file" }
         }
@@ -84,20 +87,25 @@ try {
         Confirm-MuseLabel $phone
         if ($phone.app.appId -ne $config.app.appId -or
             $phone.app.version.code -ne $config.app.version.code -or
-            $phone.module.'app-side'.path -ne 'app-side/index' -or
+            $phone.module.'app-side'.path -ne "app-side/$entry" -or $phone.module.setting.path -ne "setting/$entry" -or
             !$side.GetEntry('app-side.js').Length) { throw 'Missing or mismatched companion.' }
         $js=[Text.Encoding]::UTF8.GetString((Get-ZeppBytes $side 'app-side.js'))
-        $service=if ($BipMax) {'muse-watch-bip-max'} else {'muse-watch-voice'}
-        $urls=[regex]::Matches($js,'https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev')
-        if (!$urls.Count -or @($urls | Where-Object {!$_.Value.StartsWith("https://$service.")}).Count) {
-            throw 'Wrong endpoint in phone package'
-        }
+        $ui=[Text.Encoding]::UTF8.GetString((Get-ZeppBytes $side 'setting.js'))
+        if (!$ui.Contains('AppSettingsPage') -or !$ui.Contains('Test connection') -or
+            !$ui.Contains('Relay URL') -or !$js.Contains('/health') -or !$js.Contains('muse-origin-v1')) {throw 'Missing relay settings'}
+        if (($js+$ui) -match 'https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev' -and
+            (($js+$ui).Replace('https://worker.account.workers.dev','') -match 'https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev')) { throw 'Unexpected baked-in Worker' }
+        if (!$js.Contains('("'+$model+'")')) {throw 'Wrong companion storage profile'}
         if ($side.Entries.FullName -match '\.(opus|wav|mp3)$') { throw 'Unexpected audio in phone bundle.' }
         "Phone service and watch app verified at version $($phone.app.version.name)."
     } finally { $side.Dispose() }
 } finally { $package.Dispose() }
 
+$seen[$model]=$bytes
+    }
+} finally { $outer.Dispose() }
+$bytes=if($BipMax){,$seen['bip']}else{,$seen['active']}
 $path = Join-Path $bundle.DirectoryName "Muse-$($source.app.version.name)$suffix.zpk"
 [IO.File]::WriteAllBytes($path, $bytes)
-"Verified $($bundle.Name) for $label on $devices."
+"Verified $($bundle.Name) for $label on all four Active 3 Premium IDs and Bip Max."
 Get-FileHash -LiteralPath $path -Algorithm SHA256 | Format-List Path,Hash

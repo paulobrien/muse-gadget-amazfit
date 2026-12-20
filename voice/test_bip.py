@@ -47,3 +47,22 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             result=await compare(call,lambda:None,accept,None,lambda:clock[0])
             self.assertEqual(result,decision=='yes')
             self.assertEqual(steps,['open','poll','approve' if result else 'close'])
+
+    async def test_second_app_requires_explicit_request_and_a_paired_lab(self):
+        state={'setupProfile':'bip-max','confirmed':True,'paired':True}
+        steps=[]
+        async def call(action,data):
+            if action=='check':
+                return state
+            steps.append(data['step'])
+            return {'id':'b'*64,'code':'abc123def456','ok':True}
+        async def run(extra):
+            return await compare(call,lambda:None,lambda code:code=='ABC123DEF456',None,companion=extra)
+        self.assertFalse(await run(False))
+        self.assertTrue(await run(True))
+        self.assertEqual(steps,['addCompanion','poll','approve'])
+        state['companion']=True
+        self.assertFalse(await run(True))
+        state.update(companion=False,paired=False)
+        self.assertFalse(await run(True))
+        self.assertEqual(len(steps),3)

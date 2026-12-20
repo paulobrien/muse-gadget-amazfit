@@ -97,13 +97,13 @@ pwsh -NoProfile -File ./voice/Deploy.ps1 -BipMax -Email (Read-Host 'Cloudflare a
 pwsh -NoProfile -File ./voice/Deploy.ps1 -Email (Read-Host 'Cloudflare account email')
 ```
 
-Running the deploy script in a child PowerShell keeps your shell in the project root. Deployment generates the phone endpoint module and a profile under `$HOME/AppData/Local/MuseGadget/`. Back up the profile's `worker.json` and `host.txt` securely. The former holds independent random ADMIN and VAULT secrets sent to Cloudflare. Keep the original vault key on updates. Only the Worker URL goes into the phone package. For an idle upgrade with no active call, `-IdleUpdate` requests immediate Durable Object and container rollout.
+Running the deploy script in a child PowerShell keeps your shell in the project root. Deployment generates the phone endpoint module and a profile under `$HOME/AppData/Local/MuseGadget/`. Back up the profile's `worker.json` and `host.txt` securely. The former holds independent random ADMIN and VAULT secrets sent to Cloudflare. Keep the original vault key on updates. The 0.6.0 phone package ignores generated endpoint modules. Enter the Worker URL from `host.txt` in Zepp settings. For an idle upgrade with no active call, `-IdleUpdate` requests immediate Durable Object and container rollout.
 
 Return to [preview and installation](../docs/setup.md#2-deploy-and-install-your-own-preview).
 
 ## First use
 
-Follow the [two approvals](../docs/setup.md#3-link-your-phone-and-muse) for your watch. **Bip Max Setup.cmd** handles both for the lab. Running `authorise.py` or `pair_watch.py` directly selects Active. For radio issues see [Windows Bluetooth](../docs/windows-bluetooth.md).
+Follow the [two approvals](../docs/setup.md#3-link-your-phone-and-muse) for your watch. **Bip Max Setup.cmd** handles both for the lab. Running `authorise.py` or `pair_watch.py` directly selects Active. To preserve Muse Lab while installing Muse 0.6.0, follow [Upgrade from Muse Lab](../docs/bip-max.md#upgrade-from-muse-lab). For radio issues see [Windows Bluetooth](../docs/windows-bluetooth.md).
 
 ### Check saved state without starting a call
 

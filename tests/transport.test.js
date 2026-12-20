@@ -56,8 +56,14 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
   const port = 15
   let savedKey, approved = false, polls = 0, uploaded
   let last, alarmOptions, alarmCount=0, service, woke=false
-  settingsStorage.getItem = name => name==='voice-v1' ? savedKey : last
-  settingsStorage.setItem = (name,key) => { if (name==='voice-v1') savedKey=key; else last=key }
+  const host='https://test.example.workers.dev'
+  const values=new Map([['muse-active-muse-origin-v1',host]])
+  settingsStorage.getItem = name => values.get(name)
+  settingsStorage.setItem = (name,key) => {
+    values.set(name,key)
+    if (name==='muse-active-muse-phone:'+host) savedKey=key
+    if (name==='muse-active-muse-hourly-v1') last=key
+  }
   const audio = Uint8Array.from({ length: 7209 }, (_, i) => (i * 73) % 256)
   let level=50, writes=0, denyVolume=false
   let pulses=0,recording=audio, opened=0, closed=0, plays=0, players=0, recorders=0, captures=0, turns=0
@@ -167,7 +173,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
     sideService: { appInfo: { app: { appName: 'Muse' } } },
     Logger: log, messaging: { peerSocket }, settings: { settingsStorage },
     getApp: () => ({ port2: port }), AppSideService: config => { side = config }
-  }, { './endpoint.js': {endpoint:'https://test.invalid'} })
+  })
   // Zepp's phone runtime handles the handshake and strips the 16-byte device
   // envelope on the way in. It restores it when a peerSocket message returns.
   function deliver(bytes) {

@@ -82,8 +82,12 @@ async function exercise({convert,simulate=false,answers=[],latency=0,queueError=
     if (spec.includes('audio-wire')) return new SyntheticModule(Object.keys(wireLib),function(){
       for (const k in wireLib) this.setExport(k,wireLib[k])
     },{context})
-    const key=spec.includes('endpoint')?'endpoint':'MAX_QUESTION'
-    return new SyntheticModule([key],function(){this.setExport(key,key==='endpoint'?'https://example.invalid':1000)},{context})
+    if (spec.includes('endpoint-config')) return new SyntheticModule(['destination','remember','phoneStorage'],function(){
+      this.setExport('destination',()=>({url:'https://example.invalid',key:'voice-v1'}))
+      this.setExport('phoneStorage',()=>context.settings.settingsStorage)
+      this.setExport('remember',(storage,route,key)=>storage.setItem(route.key,key))
+    },{context})
+    return new SyntheticModule(['MAX_QUESTION'],function(){this.setExport('MAX_QUESTION',10000)},{context})
   })
   await mod.evaluate()
   const relay=mod.namespace.relay

@@ -22,12 +22,14 @@ def stage(check):
     return 'ready' if check.get('paired') else 'muse'
 
 
-async def compare(call, show, accept, wait, now=time.monotonic):
+async def compare(call, show, accept, wait, now=time.monotonic, companion=False):
     '''The full proposed phone fingerprint stays in the isolated Worker.'''
-    if stage(await call('check', {})) != 'phone':
+    saved_state=await call('check', {})
+    required='ready' if companion else 'phone'
+    if stage(saved_state)!=required or (companion and saved_state.get('companion')):
         return False
     until = now() + 300
-    window = (await call('setup', {'step':'open'})).get('id')
+    window = (await call('setup', {'step':'addCompanion' if companion else 'open'})).get('id')
     if not re.fullmatch('[a-f0-9]{64}', window or ''):
         raise RuntimeError('Could not open setup')
     saved = False
@@ -89,10 +91,21 @@ async def run():
                       wraplength=414, anchor='w', justify='left')
         item.place(x=32,y=y,width=422,height=height)
         return item
-    label('MUSE LAB     /     BIP MAX',24,11,'#c6afff','bold')
+    label('MUSE     /     BIP MAX',24,11,'#c6afff','bold')
     heading=label('Checking setup',76,21,'#ffffff','bold',52)
     body=label('Connecting to the isolated test relay…',132,13,'#ede6ff',height=118)
     status=label('Active 3 Premium stays separate.',250,10,'#79f6d1')
+    if '--add-companion' in sys.argv:
+        from pathlib import Path
+        address=(Path.home()/'AppData/Local/MuseGadget/WatchVoiceBip/host.txt').read_text().strip()
+        if not re.fullmatch(r'https://muse-watch-bip-max\.[a-z0-9-]+\.workers\.dev',address):
+            raise RuntimeError('Unexpected relay address')
+        root.geometry('486x498')
+        label('BIP MAX RELAY URL',378,10,'#c6afff','bold')
+        box=tk.Entry(root,fg='#ffffff',bg='#252139',font=('Segoe UI',10),relief='flat')
+        box.insert(0,address)
+        box.configure(state='readonly',readonlybackground='#252139')
+        box.place(x=32,y=417,width=422,height=42)
     press=asyncio.Event()
     button=tk.Button(root, bg='#c6afff', fg='#151325', activebackground='#dfd4ff',
                      font=('Segoe UI',13,'bold'),borderwidth=0, command=press.set)
@@ -107,11 +120,11 @@ async def run():
         button.configure(text='Checking…',state='disabled')
     def listen():
         heading.configure(text='1   Link your phone')
-        body.configure(text='Open Muse Lab on Bip Max. Tap Link phone. Keep Zepp connected and compare the codes when prompted.')
+        body.configure(text='Open Muse on Bip Max. Tap Link phone. Keep Zepp connected and compare the codes when prompted.')
         button.configure(text='Waiting for watch…',state='disabled')
         status.configure(text='Link window open for five minutes.')
     def confirm(code):
-        return messagebox.askyesno('Compare with Muse Lab',
+        return messagebox.askyesno('Compare with Muse',
             'Does your Bip Max show this exact code?\n\n      '+code[:6]+'  '+code[6:]+
             '\n\nOnly approve a match on your own watch.',default='no',parent=root)
     async def call(action,data):
@@ -119,7 +132,19 @@ async def run():
     async def flow():
         while True:
             try:
-                state=stage(await call('check',{}))
+                details=await call('check',{})
+                state=stage(details)
+                if '--add-companion' in sys.argv:
+                    if state!='ready':
+                        await choice('Finish primary setup','Complete the original phone and Muse approval first.', 'Close')
+                        return
+                    if details.get('companion'):
+                        await choice('Muse linked','Both Bip Max apps are approved. Open Muse on Bip Max and tap Check again if needed.', 'Done')
+                        return
+                    await choice('Add Muse on Bip Max','Keep Muse Lab installed. Save the Bip Max relay in Zepp settings for Muse. Then open a five-minute link window and tap Link phone on the watch.', 'Start phone link')
+                    if not await compare(call,listen,confirm,asyncio.sleep,companion=True):
+                        status.configure(text='No new approval. Your original link is unchanged.')
+                    continue
                 if state=='phone':
                     status.configure(text='Your Active 3 Premium link will stay unchanged.')
                     await choice('1   Link your phone','Install Muse Lab on your Bip Max using Zepp. Open a private five-minute link window here, then tap Link phone on the watch.', 'Start phone link')
@@ -128,7 +153,7 @@ async def run():
                     continue
                 if state=='ready':
                     status.configure(text='Phone and Muse linked.')
-                    await choice('Setup complete','Open Muse Lab on Bip Max. Tap Speak to try a question. If setup is still visible, tap Check again.', 'Done')
+                    await choice('Setup complete','Open Muse on Bip Max. Tap Speak to try a question. If setup is still visible, tap Check again.', 'Done')
                     return
                 status.configure(text='Phone linked. You can safely stop here and resume.')
                 await choice('2   Connect Muse','Open Muse on your phone. Enable community devices in Settings → Devices → Developer mode. Have your Muse SDK token ready for the masked local prompt.', 'Start Bluetooth setup')
