@@ -120,7 +120,7 @@ export class Room extends DurableObject {
       const companion=this.env?.SETUP_PROFILE==='bip-max' && !!(await store.get('companion'))
       return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),companion,last:this.last,
         setupProfile:this.env?.SETUP_PROFILE==='bip-max'?'bip-max':'active',avatarProtocol:2,lastKnownChecks:true,retryTimers:true,active:!!(this.lock || this.job?.expires>Date.now() || this.chat?.until>Date.now() ||
-          this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
+          this.preparing || this.prepared?.until>Date.now() || this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
     }
     if (path === '/admin/probe') {
       if (!current || this.lock) return busy()
@@ -132,7 +132,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 33) {
+          if ((await this.engine({health:true})).version !== 34) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -147,7 +147,7 @@ export class Room extends DurableObject {
               if (!seals++) head=ms
             }
           }
-          const last=await this.engine({stream:true,streamTest:true,early:true,multi:options.multi===true,replyKbps},accept)
+          const last=await this.engine({stream:true,streamTest:true,early:true,multi:options.multi===true,...(options.flow===1 ? {flow:1} : {}),replyKbps},accept)
           accept(last)
           return send({closedFiles:seals,headMs:head,totalMs:ms,replyKbps:last.replyKbps,...(options.multi===true ? {firstBatchMs} : {})})
         }
@@ -367,11 +367,24 @@ export class Room extends DurableObject {
     if (allowed === code) await store.put('phone',fingerprint)
     if (!current) return send({error:'Pair Muse'})
     if (path === '/status') {
-      // Start a sleeping container while the linked watch records or uploads.
-      // This is only a health check. It carries no credentials or audio and
-      // must never block the real turn or create a Muse session.
+      // Only an explicit recording preflight can prepare an unregistered
+      // media link. A normal status check still sends only a health probe.
       const now=Date.now()
-      if (allowed===fingerprint && !this.lock && !this.job && !this.warming &&
+      if (body.prepare===1 && allowed===fingerprint && !this.lock && !this.job &&
+          !this.chat && !this.preparing && (!this.prepareAfter || now>=this.prepareAfter)) {
+        const ticket=random()
+        this.prepared={ticket,user:fingerprint,until:now+35000}
+        this.prepareAfter=now+8000
+        this.warmAfter=now+45000
+        // Never rotate credentials or start a call speculatively. The
+        // actual turn independently checks the lease and VM again.
+        this.preparing=vault(this.env.VAULT,null,current).then(device=>{
+          if (this.job || this.lock || this.chat || this.prepared?.ticket!==ticket) return
+          const {node_id,noise_host,vm_id,api_url_v2,access_token}=device
+          return this.engine({prepare:true,ticket,device:{node_id,noise_host,vm_id,api_url_v2,access_token}})
+        }).catch(()=>{}).finally(()=>{this.preparing=null})
+        this.ctx.waitUntil(this.preparing)
+      } else if (allowed===fingerprint && !this.lock && !this.job && !this.warming &&
           (!this.warmAfter || now>=this.warmAfter)) {
         this.warmAfter=now+45000
         this.warming=this.engine({health:true}).catch(()=>{}).finally(()=>{this.warming=null})
@@ -443,9 +456,12 @@ export class Room extends DurableObject {
       return send({error:'Chat ended'})
     }
     if (!body.previous && this.chat) this.endChat(this.chat.id)
-    const job = this.job = {id:random(),user:fingerprint,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
+    const ticket=body.flow===1 && !body.previous && this.prepared?.user===fingerprint &&
+      this.prepared.until>Date.now() ? this.prepared.ticket : undefined
+    this.prepared=null
+    const job = this.job = {id:random(),user:fingerprint,ticket,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
-      adaptive:body.adaptive===true,
+      flow:body.flow===1 && body.multi===true, adaptive:body.adaptive===true,
       multi:body.multi===true && body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
@@ -874,7 +890,7 @@ export class Room extends DurableObject {
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
       const rate=job.growing && job.adaptive ? {replyKbps} : {}
-      const options={audio,inputSpeed,...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
+      const options={audio,inputSpeed,...(job.flow && job.multi ? {flow:1,ticket:job.ticket} : {}),...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
       const result=job.previous ? await this.engine(options,onClip,job)
         : await this.invoke(current,options,job.stream ? onClip : null,job)
       if (result.finished===true) {

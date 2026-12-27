@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -155,11 +156,11 @@ class EarlyFile(GrowingFile):
 
 
 @contextmanager
-def response_files(emit, kbps):
+def response_files(emit, kbps, flow=False):
     # Drop each encoder as soon as its file closes. No limit on the number
     # of responses and no native state retained for previous responses.
     with ExitStack() as stack:
-        yield ResponseFiles(emit, kbps, stack)
+        yield (FlowFiles if flow else ResponseFiles)(emit, kbps, stack)
 
 
 class ResponseFiles(EarlyFile):
@@ -215,6 +216,33 @@ class ResponseFiles(EarlyFile):
         self.emit(part)
 
 
+class FlowFiles(ResponseFiles):
+    """Look for word gaps without waiting for the entire answer or restarting
+    the player at arbitrary time intervals. Only complete Opus files play."""
+    def push(self, audio):
+        # Keep a 400 ms overlap so even a gap spanning two batches is visible.
+        # The opening needs less reserve than subsequent, longer phrases.
+        while len(audio) >= 1200 * 48:
+            quiet = 0
+            minimum = 1800 if self.sent_ms == self.file_ms else 2600
+            for i in range(60):
+                energy = pcm_rms(audio[i*960:(i+1)*960])
+                if energy >= 300:
+                    cut = (i-8)*960
+                    if self.voiced and quiet >= 16 and self.file_ms + cut//48 >= minimum:
+                        part = self.take(audio, cut)
+                        del audio[:cut]
+                        self.packets = self.second
+                        self.voiced = False
+                        self.emit(part)
+                        break
+                    self.voiced = True
+                quiet = quiet+1 if energy <= 60 else 0
+            else:
+                self.emit(self.take(audio, 800*48, final=False))
+                del audio[:800*48]
+
+
 class Reply:
     # This is a memory sink, not a speaker. Report zero pending samples so
     # the SDK can drain received audio without a second real-time playback.
@@ -262,11 +290,14 @@ class Reply:
         if self.ack_timer:
             self.ack_timer.cancel()
             self.ack_timer = None
-        # ResponseDone can precede its PCM. Wait for the SDK to drain,
-        # and only speculate if Muse explicitly remains busy.
-        if (self.working and self.completed and not self.open and not self.cancelled
+        # ResponseDone can precede its PCM. Wait for the SDK to drain.
+        # Legacy clients only get a boundary if Muse remains busy.
+        # A closed file can be played while the SDK still waits for a late
+        # tail. Leave the call and input queue open until normal settlement.
+        final = isinstance(self.segments, FlowFiles) and self.eof and self.settled
+        if ((self.working or final) and self.completed and not self.open and not self.cancelled
                 and self.audio and self.audio_id == self.response_id and self.audio_id is not None):
-            self.ack_timer = asyncio.get_running_loop().call_later(0.35, self.publish_boundary)
+            self.ack_timer = asyncio.get_running_loop().call_later(0.45 if final else 0.35, self.publish_boundary)
 
     def publish_boundary(self):
         self.ack_timer = None
@@ -488,7 +519,7 @@ def register(device, vm, metrics=None):
 
 async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False):
     if growing and continuous and emit and early and multi:
-        with response_files(None, kbps) as files:
+        with response_files(None, kbps, metrics.get('flow') is True) as files:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None, files=files)
     if growing and continuous and emit and early:
         with encoder(kbps) as packets, encoder(kbps) as second:
@@ -575,7 +606,76 @@ async def _voice_turn(link, node, pcm, metrics, speed, emit, continuous, packets
     return {'audio': audio, 'ms': len(reply.audio) // 48}
 
 
-async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None):
+class PreparedMedia:
+    """One expiring, unregistered transport. No session admission before Stop."""
+    def __init__(self, owner):
+        self.owner = owner
+        self.deadline = time.monotonic() + 35
+        self.lock = threading.Lock()
+        self.ready = False
+        self.request = None
+        self.done = Future()
+
+    def submit(self, owner, operation):
+        with self.lock:
+            if owner != self.owner or not self.ready or self.request or time.monotonic() >= self.deadline:
+                return None
+            self.request = operation
+            return self.done
+
+    async def wait(self, link, task):
+        with self.lock:
+            self.ready = True
+        try:
+            while not task.done() and time.monotonic() < self.deadline:
+                with self.lock:
+                    op = self.request
+                if op:
+                    return await op(link)
+                await asyncio.sleep(0.025)
+            return {'error':'Connection expired'}
+        finally:
+            with self.lock:
+                self.ready = False
+
+    def run(self, identity, vm):
+        global _spare
+        result = {'error':'Connection failed'}
+        try:
+            result = asyncio.run(ask(identity, vm, None, prepared=self))
+        except Exception:
+            pass
+        finally:
+            with self.lock:
+                self.ready = False
+                self.request = None
+            # Do not retain the last voice result or its ticket in a global.
+            with _guard:
+                if _spare is self:
+                    _spare = None
+            if not self.done.done():
+                self.done.set_result(result)
+
+
+_spare = None
+
+
+def media_owner(ticket, device, vm):
+    return (ticket, device['node_id'], device['noise_host'], muse_api.vm_session_id(vm))
+
+
+def prepare_media(ticket, device, vm):
+    global _spare
+    with _guard:
+        if _spare and not _spare.done.done():
+            return {'prepared':False}
+        _spare = PreparedMedia(media_owner(ticket,device,vm))
+        identity = {k:device[k] for k in ('node_id','noise_host')}
+        threading.Thread(target=_spare.run, args=(identity,vm), daemon=True).start()
+        return {'prepared':True}
+
+
+async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None, ticket=None):
     # Both transport handshakes can start together. No voice session or
     # audio is admitted until registration has been acknowledged.
     async def registration():
@@ -587,12 +687,32 @@ async def exchange(device, vm, pcm, metrics, speed=1, emit=None, continuous=Fals
 
     control = asyncio.create_task(registration())
     try:
+        spare = _spare
+        if ticket and (pcm is not None or room):
+            metrics['mediaReused'] = False
+            owner = media_owner(ticket,device,vm)
+            if spare and spare.owner == owner and spare.ready:
+                started = time.monotonic()
+                status = await control
+                if status.get('status') != 'registered':
+                    return status
+
+                async def use(link):
+                    metrics.update(connectMs=elapsed(started), transportMs=0, mediaReused=True)
+                    if room:
+                        return await room.run(link, device['node_id'])
+                    return await voice_turn(link, device['node_id'], pcm, metrics, speed, emit,
+                                            continuous, growing, early, kbps, multi)
+                done = spare.submit(owner, use)
+                if done is not None:
+                    # A claimed turn must never be resubmitted on another link.
+                    return await asyncio.shield(asyncio.wrap_future(done))
         return await ask(device, vm, pcm, control=control, metrics=metrics, speed=speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps, multi=multi, room=room)
     finally:
         await control
 
 
-async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None):
+async def ask(device, vm, pcm, *, presence=None, prepared=None, control=None, metrics=None, portrait=False, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False, room=None):
     register = presence is not None
     node = device['node_id']
     link = LinkSession(
@@ -611,6 +731,8 @@ async def ask(device, vm, pcm, *, presence=None, control=None, metrics=None, por
     try:
         await link.wait_transport_ready(15)
         metrics['transportMs'] = elapsed(connecting)
+        if prepared:
+            return await prepared.wait(link, task)
         if portrait:
             if isinstance(portrait, tuple):
                 if portrait[1]=='still':
@@ -676,6 +798,12 @@ def turn(payload, emit=None):
     if emit and payload.get('streamTest') is True:
         # Admin transport test. No device identity, network call or user audio.
         if payload.get('early') is True and payload.get('multi') is True:
+            if payload.get('flow') == 1:
+                with response_files(emit,kbps,True) as clips:
+                    tone=b'\x40\x20'*24
+                    pcm=bytearray(tone*2000 + bytes(400*48) + tone*3200 + bytes(400*48) + tone*4000)
+                    clips.push(pcm)
+                    return {**clips.take(pcm,len(pcm)), 'replyKbps':kbps}
             with response_files(emit, kbps) as clips:
                 for duration in (1200, 800, 2600):
                     pcm = bytearray(b'\x40\x20'*(duration*24))
@@ -697,7 +825,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':33}
+        return {'version':34}
     if 'previewFrame' in payload:
         try:
             return preview_frame(payload['previewFrame'])
@@ -717,12 +845,18 @@ def turn(payload, emit=None):
     probe = payload.get('probe') is True
     pcm = None
     renew_only = payload.get('renewOnly') is True
-    if not probe and not portrait and not renew_only:
+    ticket = payload.get('ticket')
+    if not isinstance(ticket, str) or len(ticket) != 64:
+        ticket = None
+    prepare = ticket and payload.get('prepare') is True
+    if not probe and not portrait and not renew_only and not prepare:
         try:
             pcm = decode(base64.b64decode(payload['audio'], validate=True))
         except (ValueError, KeyError, TypeError):
             return {'error': 'Clip format'}
     metrics = {'decodeMs': elapsed(start)}
+    if payload.get('flow') == 1 and payload.get('multi') is True:
+        metrics['flow'] = True
     chat_key = payload.get('chatKey')
     if chat_key:
         if not (emit and pcm and payload.get('multi') and len(chat_key)==64):
@@ -753,6 +887,8 @@ def turn(payload, emit=None):
     matches = [vm for vm in vms if muse_api.vm_session_id(vm) == d['vm_id']]
     if len(matches) != 1:
         return {'error': 'Check Muse VM'}
+    if prepare:
+        return prepare_media(ticket, d, matches[0])
     try:
         if portrait:
             # Internal operation only, after checking the paired device's current lease.
@@ -778,7 +914,7 @@ def turn(payload, emit=None):
             identity = {k:d[k] for k in ('node_id','noise_host')}
             vm = matches[0]
             return dialog.handle(sys.modules[__name__], chat_key, None, pcm, metrics, emit,
-                                 lambda room: exchange(identity, vm, None, metrics, room=room))
+                                 lambda room: exchange(identity, vm, None, metrics, room=room, ticket=ticket))
         speed = payload.get('inputSpeed', 1) if pcm is not None else 1
         if type(speed) is not int or speed not in INPUT_SPEEDS:
             return {'error': 'Invalid input speed'}
@@ -787,7 +923,7 @@ def turn(payload, emit=None):
         if pcm is not None and growing:
             metrics['replyKbps'] = kbps
         early = growing and payload.get('early') is True
-        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps, multi=payload.get("multi") is True))
+        result = asyncio.run(exchange(d, matches[0], pcm, metrics, speed, emit=emit, continuous=continuous, growing=growing, early=early, kbps=kbps, multi=payload.get("multi") is True, ticket=ticket))
         if probe and result.get('status') == 'ready':
             result['registered'] = True
         if pcm is not None:

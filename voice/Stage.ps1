@@ -11,7 +11,7 @@ if (!$Sdk) {
     }
     $found=git -C $Sdk rev-parse --verify --quiet "$rev^{commit}"
     if ($LASTEXITCODE -or $found -ne $rev) {
-        git -C $Sdk fetch --quiet --no-tags --depth=1 https://github.com/facebookincubator/muse-gadget-sdk.git $rev
+        git -C $Sdk fetch --quiet --no-tags --depth=1 https://github.com/meta/muse-gadget-sdk.git $rev
         if ($LASTEXITCODE) { throw "Cannot fetch upstream SDK $rev. Use -Sdk with a local checkout containing it." }
     }
 }

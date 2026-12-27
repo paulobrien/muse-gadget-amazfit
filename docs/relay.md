@@ -2,7 +2,7 @@
 
 **New owner?** Start with the [watch setup guide](../README.md#install-and-test). The deployment commands below are for the older manual profiles. For existing installations, [check the saved approvals](#first-use) before repeating pairing.
 
-The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/093f53098a6398d9d3f86f32864978ea59cb2f6c/linux) with no shell command handler. It sleeps after 90 seconds. The private PACKS bucket stores generated watch artwork. An Active installation can also read compatible existing gadget packs. Bip Max uses its own bucket.
+The Worker uses one Durable Object for phone authorisation, an encrypted device record and a single in-memory job. A separate Cloudflare Container runs the pinned [Muse Linux SDK](https://github.com/meta/muse-gadget-sdk/tree/c32fbfaebe4b95fa6b0c704c46e96ec20ab26c18/linux) with no shell command handler. It sleeps after 90 seconds. The private PACKS bucket stores generated watch artwork. An Active installation can also read compatible existing gadget packs. Bip Max uses its own bucket.
 
 ## Avatar activity
 

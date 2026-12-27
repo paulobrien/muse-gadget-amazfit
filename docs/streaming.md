@@ -1,5 +1,26 @@
 # Progressive voice on Zepp OS
 
+## 0.7.0 on Active 3 Premium
+
+The default preview targets the Active 3 Premium. The Bip Max shares the source. Build and deploy each target independently. This is a progressive file player, with a separate [Android audio experiment](../experiments/android-audio/README.md) for full-duplex routing.
+
+### Hardware acceptance for this release
+
+1. Start a question of at least five seconds. After Stop, look for **Mic live**, **Mic buffered** or **Mic changed** while the watch shows **Asking Muse**. Repeat three times. Keep manual Stop. A local check samples complete records every 500 ms for the first 8.5 seconds and compares the prefix checksum with the final file. A positive result means the prefix looked usable on that take. It does not enable sending before Stop. No samples or mic test flags are uploaded during capture.
+2. Request a short reply, then one with several sentences and a distinct last word. Listen for gaps and check Replay reaches the same ending. Repeat with Chat enabled and a follow-up. Cancel once during delivery and start a fresh turn.
+3. Check the private [relay timing report](relay.md) for prepared transport reuse, first data, player start and final save. Compare similar answers with 0.6.1. Player events cannot prove audible playback. Ask for a search separately so time spent waiting for the search is distinguishable from playback stalls.
+4. Test one missed connection and one background/foreground switch. Never automatically retry a question after an ambiguous submission.
+
+### Protocol and constraints
+
+A confirmed recording sends a preparation hint. After approval of the phone credential, an idle relay may make a VM lookup and open a single unregistered media transport. This can consume paid container time even for discarded questions. The ticket stays inside the relay, can be used once and expires after 35 seconds. An actual turn requires a fresh VM lookup and control registration. A missed preflight uses the ordinary path. Conversation follow-ups keep the existing call. A failed claimed turn cannot fall back to sending the same audio again.
+
+The watch requests flow=1 with its multi-response capability. Only a compatible relay uses the new cuts. Engine 34 uses 800 ms transfer batches with a 400 ms lookahead. It looks for 320 ms of quiet between voiced regions, first at 1.8 seconds or later and then at 2.6 seconds or later within a response. The watch verifies the length and CRC before releasing a file. For a mid-response join, a fast link with a head of at least 2.4 seconds can start with 800 ms staged. A slower link or shorter opening normally waits for 1.6 seconds. An already verified successor or the end of the reply also releases the preceding file.
+
+A completed response can close a file after 350 ms while Muse is working, or after 450 ms once settled with input complete and SDK buffers drained. This leaves the call open for late audio. The watch can therefore hear a short additional file. No pause guarantee is possible when speech is continuous, the Bluetooth link stalls or the provider delays the next response.
+
+Run the offline relay tests including test_flow.py with the staged Linux SDK. The admin probe with streamTest=true, early=true, multi=true and flow=1 generates 10 seconds of synthetic audio in three verified files. The first is 2240 ms. This tests the relay path without contacting Muse or using recorded audio.
+
 ## 0.4.31 with engine 26
 
 The watch still starts playback only from a complete, verified file. The relay can transfer the opening packets earlier because the first quiet join cannot occur before 4 seconds. In Fast mode, engine 26 sends the first 3.2 seconds of the first response in 800 ms batches with one 20 ms packet held back. The original 1.6 second batches needed 400 ms of quiet detection lookahead. The new schedule rejoins the previous one at 3.2 seconds, or switches back immediately on a response boundary.

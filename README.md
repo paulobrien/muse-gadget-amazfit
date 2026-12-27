@@ -2,7 +2,7 @@
 
 Ask your Muse a question on an **Amazfit Active 3 Premium** or **Bip Max** and hear the reply through the watch speaker. Your avatar and outfits sync from Muse. One phone running Zepp and Muse is enough. You can turn the PC off after pairing.
 
-**Developer preview · 0.6.1**. Both models have played real replies. The new Cloudflare button and desktop setup still need a first run together on a fresh account. You host your own relay and pay for its usage. No ESP32 is required.
+**Developer preview · 0.7.0**. Previous versions played real replies on both models. Active 3 Premium is the primary target for the [0.7.0 audio trial](docs/streaming.md). The new Cloudflare button and desktop setup still need a first run together on a fresh account. You host your own relay and pay for its usage. No ESP32 is required.
 
 [Install and test](#install-and-test) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Contribute](#contribute) · [Add another watch](#add-another-watch)
 
@@ -41,7 +41,7 @@ In Zepp, open **Profile → Settings → About** and tap the Zepp icon seven tim
 
 ### 3. Deploy your own relay
 
-Start the Windows setup tool. The first launch installs its Python dependencies and downloads a pinned copy of the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk).
+Start the Windows setup tool. The first launch installs its Python dependencies and downloads a pinned copy of the [Muse Gadget SDK](https://github.com/meta/muse-gadget-sdk).
 
 ```powershell
 .\voice\Setup.cmd

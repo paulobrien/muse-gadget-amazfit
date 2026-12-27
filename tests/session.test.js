@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { transferRate } from '../lib/voice.js'
+import { micProbe, transferRate } from '../lib/voice.js'
 import { echo } from '../lib/packet.js'
 import { RETURN_FILE } from '../lib/bridge.js'
 import { createSession, LIMIT, URI } from '../lib/session.js'
@@ -831,4 +831,24 @@ test('short search responses play before results, queue in order and replay once
     assert.equal(telemetry.length,1)
     d.app.close()
   }
+})
+
+test('recording probe needs timely complete packets matching the closed file',()=>{
+  const data=new Uint8Array(2000)
+  for(let i=0;i<data.length;i+=10) { data[i+3]=2; data[i+8]=8 }
+  let size=0
+  const io={size:()=>size,readChunk:(at,n)=>data.slice(at,at+n)}
+  const a=micProbe(io), stalled=micProbe(io), locked=micProbe({...io,readChunk(){throw Error()}})
+  for (let i=1;i<=8;i++) {
+    size=250*i
+    a.sample(i*500)
+    if (i===8) stalled.sample(i*500)
+    locked.sample(i*500)
+  }
+  assert.equal(a.result(4000),'Mic live')
+  assert.equal(a.result(2000),'')
+  assert.equal(locked.result(4000),'Mic buffered')
+  assert.equal(stalled.result(4000),'Mic buffered')
+  data[9]^=1
+  assert.equal(a.result(4000),'Mic changed')
 })

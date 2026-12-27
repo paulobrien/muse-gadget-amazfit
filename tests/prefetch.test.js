@@ -40,6 +40,7 @@ async function simulate({profile=null,response=false,finished=false,statusDelay=
         assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
         assert.equal(!!JSON.parse(body).early,early)
         if(response) assert.equal(JSON.parse(body).multi,true)
+        if(early && binary) assert.equal(JSON.parse(body).flow,1)
         if(profile) profile.origin=now
         turns++
         return {body:{id:'fixture'}}
@@ -290,4 +291,14 @@ test('compare opening batches over the simulated watch and phone link',async()=>
       assert.ok(fast[1]<=old[1]+165,'at most one extra transaction of delay')
     }
   }
+})
+
+test('early quiet file waits for a reserve even on fast links',async()=>{
+  const options={early:true,framed:true,durations:[800,800,640,800,800,800,160],latency:800,packet:120}
+  const run=await simulate(options)
+  assert.equal(run.opened[0].ms,2240)
+  assert.ok(run.opened[0].at>=run.saved[4])
+  assert.ok(run.opened[0].at<run.playback[0].time)
+  const longer=await simulate({...options,durations:[800,800,980,800,800,800,160]})
+  assert.equal(longer.opened[0].at,longer.saved[3])
 })

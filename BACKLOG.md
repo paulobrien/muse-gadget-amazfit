@@ -1,6 +1,13 @@
 # Muse watch backlog
 
-## Test baseline • 0.5.12
+## Active 3 Premium 0.7.0
+
+- [ ] Complete the [voice acceptance checks](docs/streaming.md) on the Active first. Compare heard gaps and the final word with 0.6.1.
+- [ ] Verify repeated live microphone prefix matches before prototyping in-memory phone staging.
+- [ ] Verify [Android Bluetooth audio](experiments/android-audio/README.md) on hardware before attempting a persistent relay connection. Keep the Zepp-only option.
+- [ ] Repeat the audio checks on Bip Max after the Active trial.
+
+## Earlier test baseline 0.5.12
 
 Freeze new user-facing features on the Active 3 Premium while testing. Prioritise reproducible failures, pairing and release preparation. Record the app version, watch model, Zepp version, phone OS, steps, expected result and actual result. Keep recordings, artwork, credentials and pairing codes out of issues.
 

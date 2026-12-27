@@ -1299,3 +1299,29 @@ test('second Bip link requires admin comparison and preserves the primary and de
   assert.equal((await invoke(other)).step,'other')
   assert.equal((await invoke(key)).step,'ready')
 })
+
+test('recording preflight is phone-bound, single-use and never sends a refresh token',async()=>{
+  const {room,storage,post,key}=await setup(true)
+  room.env={VAULT:'a'.repeat(64)}
+  const device={node_id:'fixture',noise_host:'test',vm_id:'example',api_url_v2:'test',access_token:'example',refresh_token:'private'}
+  storage.set('device',await vault(room.env.VAULT,device))
+  const calls=[]
+  room.engine=async args=>{calls.push(args); return {prepared:true}}
+  assert.deepEqual(await post('status',{prepare:1}),{ready:true})
+  await room.preparing
+  assert.equal(calls.length,1)
+  const {ticket}=calls[0]
+  assert.equal(ticket.length,64)
+  assert.equal(calls[0].prepare,true)
+  assert.equal(calls[0].device.refresh_token,undefined)
+  assert.equal(calls[0].audio,undefined)
+  await post('status',{prepare:1})
+  assert.equal(calls.length,1)
+  let sent
+  room.invoke=async (_,args)=>{sent=args;return {error:'test'}}
+  await post('turn',{audio:'abcd',flow:1,multi:true,early:true,stream:true,continuous:true,growing:true})
+  await room.job.pending
+  assert.equal(sent.ticket,ticket)
+  assert.equal(sent.flow,1)
+  assert.equal(room.prepared,null)
+})

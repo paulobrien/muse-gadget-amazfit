@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url'
 const here=dirname(fileURLToPath(import.meta.url))
 const rev=readFileSync(join(here,'sdk-revision.txt'),'utf8').trim()
 if (!/^[0-9a-f]{40}$/.test(rev)) throw Error('Invalid SDK pin')
-const url='https://github.com/facebookincubator/muse-gadget-sdk.git'
+const url='https://github.com/meta/muse-gadget-sdk.git'
 const tmp=mkdtempSync(join(tmpdir(),'muse-sdk-'))
 const git=(...args)=>execFileSync('git',['-c','core.autocrlf=false',...args],{
   cwd:tmp,encoding:'utf8',env:{...process.env,GIT_TERMINAL_PROMPT:'0'}
