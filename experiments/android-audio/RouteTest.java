@@ -2,6 +2,12 @@ package com.paulobrien.muse.audiotest;
 
 import android.Manifest;
 import android.app.Activity;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.content.Intent;
+import android.provider.Settings;
 import android.content.pm.PackageManager;
 import android.media.*;
 import android.os.Bundle;
@@ -16,7 +22,10 @@ import java.util.List;
 public final class RouteTest extends Activity {
     private AudioManager audio;
     private final List<AudioDeviceInfo> devices = new ArrayList<>();
-    private TextView status;
+    private TextView status, diagnostics;
+    private BluetoothAdapter adapter;
+    private BluetoothProfile hfpProxy;
+    private boolean visible, binding;
     private Spinner picker;
     private Button start, refresh;
     private volatile boolean running;
@@ -27,6 +36,8 @@ public final class RouteTest extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         audio = getSystemService(AudioManager.class);
+        BluetoothManager manager=getSystemService(BluetoothManager.class);
+        adapter=manager==null?null:manager.getAdapter();
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -34,8 +45,10 @@ public final class RouteTest extends Activity {
         layout.setPadding(pad, 2*pad, pad, 2*pad);
         scroll.addView(layout);
         setContentView(scroll);
-        label(layout,"Muse   /   Audio lab",28);
-        label(layout,"Enable Bluetooth calls in Zepp. Select the Active 3 Premium. Keep this screen open and the phone away from your mouth.",17);
+        label(layout,"Muse   /   Audio lab 0.2",28);
+        label(layout,"Check the Active 3 Premium call connection. Refresh reads the local Bluetooth status. It does not record.",17);
+        diagnostics=label(layout,"Allow nearby devices to inspect call routes.",16);
+        diagnostics.setTextColor(0xff8edbd3);
         picker = new Spinner(this);
         layout.addView(picker);
         refresh = button(layout,"Find Bluetooth devices", v -> {
@@ -45,8 +58,12 @@ public final class RouteTest extends Activity {
         start.setEnabled(false);
         button(layout,"Stop",v -> cancel());
         status = label(layout,"Allow nearby devices and microphone access to start. No phone call, network or saved recording.",18);
+        button(layout,"Android Bluetooth settings",v -> {
+            if(busy) return;
+            try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+            catch(RuntimeException e) { status.setText("Open Bluetooth settings on the phone."); }
+        });
         label(layout,"Speak for three seconds when prompted. Listen for your voice on the watch. Check whether the Muse watch screen stays visible.",16);
-        if (permitted()) scan();
     }
     private TextView label(LinearLayout layout,String s,int size) {
         TextView v=new TextView(this); v.setText(s); v.setTextSize(size);
@@ -69,17 +86,129 @@ public final class RouteTest extends Activity {
         return d!=null && (d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
             d.getType()==AudioDeviceInfo.TYPE_BLE_HEADSET);
     }
+    private boolean activeWatch(BluetoothDevice device) {
+        String name=device.getName();
+        if(name==null) return false;
+        String normal=name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]","");
+        return normal.contains("active3");
+    }
+    private static String profileState(int state) {
+        switch(state) {
+            case BluetoothProfile.STATE_CONNECTED: return "connected";
+            case BluetoothProfile.STATE_CONNECTING: return "connecting";
+            case BluetoothProfile.STATE_DISCONNECTING: return "disconnecting";
+            default: return "disconnected";
+        }
+    }
+    private void refreshDiagnostics() {
+        if (busy || !permitted()) return;
+        StringBuilder text=new StringBuilder("Android ").append(android.os.Build.VERSION.RELEASE);
+        try {
+            if (adapter==null || !adapter.isEnabled()) {
+                diagnostics.setText(text+"\nBluetooth is off or unavailable.");
+                return;
+            }
+            int classic=0, le=0, unknown=0;
+            for(BluetoothDevice d:adapter.getBondedDevices()) if(activeWatch(d)) {
+                switch(d.getType()) {
+                    case BluetoothDevice.DEVICE_TYPE_LE: le++; break;
+                    case BluetoothDevice.DEVICE_TYPE_CLASSIC:
+                    case BluetoothDevice.DEVICE_TYPE_DUAL: classic++; break;
+                    default: unknown++;
+                }
+            }
+            text.append("\nActive 3 paired by name   ")
+                .append(classic+le+unknown==0 ? "no match" :
+                    "classic/dual "+classic+" • LE "+le+(unknown>0?" • unknown "+unknown:""));
+            int hfp=adapter.getProfileConnectionState(BluetoothProfile.HEADSET);
+            text.append("\nPhone headset profile   ").append(profileState(hfp));
+            if (hfpProxy!=null) {
+                int count=0, active=0;
+                for(BluetoothDevice d:hfpProxy.getConnectedDevices()) {
+                    count++;
+                    if(activeWatch(d)) active++;
+                }
+                text.append("\nActive 3 on headset profile   ")
+                    .append(active>0?"yes":count==0?"no headsets":"no name match");
+            }
+            if (android.os.Build.VERSION.SDK_INT>=33)
+                text.append("\nLE Audio profile   ").append(profileState(
+                    adapter.getProfileConnectionState(BluetoothProfile.LE_AUDIO)));
+            int outputs=0, inputs=0;
+            for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_ALL)) if(headset(d)) {
+                if(d.isSource()) inputs++;
+                if(d.isSink()) outputs++;
+            }
+            text.append("\nBluetooth audio ports   ").append(inputs).append(" in • ").append(outputs).append(" out");
+            text.append("\nSelectable call routes   ").append(devices.size());
+            diagnostics.setText(text.toString());
+        } catch(RuntimeException failure) {
+            diagnostics.setText(text+"\nProfile details unavailable ("+failure.getClass().getSimpleName()+")");
+        }
+    }
+    private final BluetoothProfile.ServiceListener listener=new BluetoothProfile.ServiceListener() {
+        @Override public void onServiceConnected(int kind,BluetoothProfile proxy) {
+            if(!visible) {
+                adapter.closeProfileProxy(kind,proxy);
+                return;
+            }
+            hfpProxy=proxy;
+            refreshDiagnostics();
+        }
+        @Override public void onServiceDisconnected(int kind) {
+            hfpProxy=null;
+            if(visible) refreshDiagnostics();
+        }
+    };
+    private final Runnable changed=()->{if(visible && !busy && permitted()) scan();};
+    private final AudioDeviceCallback callback=new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] ignored) { scheduleScan(); }
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] ignored) { scheduleScan(); }
+    };
+    private void scheduleScan() {
+        if(!visible || busy || !permitted()) return;
+        status.removeCallbacks(changed);
+        status.postDelayed(changed,500);
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        visible=true;
+        audio.registerAudioDeviceCallback(callback,null);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if(permitted() && !busy) scan();
+    }
+    @Override protected void onStop() {
+        visible=false;
+        status.removeCallbacks(changed);
+        audio.unregisterAudioDeviceCallback(callback);
+        if(hfpProxy!=null) adapter.closeProfileProxy(BluetoothProfile.HEADSET,hfpProxy);
+        hfpProxy=null;
+        binding=false;
+        super.onStop();
+    }
     private void scan() {
-        if(busy) return;
+        if(busy || !permitted()) return;
+        int selected=picker.getSelectedItemPosition();
+        int prior=selected>=0 && selected<devices.size()?devices.get(selected).getId():-1;
+        int index=0;
         devices.clear();
         List<String> names=new ArrayList<>();
         for(AudioDeviceInfo d:audio.getAvailableCommunicationDevices()) if(headset(d)) {
+            if(d.getId()==prior) index=devices.size();
             devices.add(d);
             names.add(d.getProductName()+"  ("+(d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_SCO?"HFP":"LE")+")");
         }
         picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+        if(!devices.isEmpty()) picker.setSelection(index);
         start.setEnabled(!devices.isEmpty());
-        status.setText(devices.isEmpty()?"No Bluetooth call device found. In Zepp enable Phone → Bluetooth calls, then try again.":"Select the watch. Run the test outside a call.");
+        status.setText(devices.isEmpty()?"No selectable Bluetooth call route. Check Calls in Android’s Bluetooth settings for the watch.":"Select your watch before testing. Finish other calls first.");
+        refreshDiagnostics();
+        if(adapter!=null && !binding && hfpProxy==null) {
+            try { binding=adapter.getProfileProxy(this,listener,BluetoothProfile.HEADSET); }
+            catch(RuntimeException ignored) { binding=false; }
+        }
     }
     private void begin() {
         int i=picker.getSelectedItemPosition();
@@ -88,6 +217,7 @@ public final class RouteTest extends Activity {
             status.setText("Finish the other audio session first."); return;
         }
         AudioDeviceInfo device=devices.get(i);
+        status.removeCallbacks(changed);
         busy=running=true;
         start.setEnabled(false); refresh.setEnabled(false); picker.setEnabled(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -132,7 +262,7 @@ public final class RouteTest extends Activity {
         say("Connecting to the watch…");
         audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
         if(!audio.setCommunicationDevice(d)) return "Android declined the watch route.";
-        long until=SystemClock.elapsedRealtime()+10000;
+        long until=SystemClock.elapsedRealtime()+30000;
         while(!selected(d) && running && SystemClock.elapsedRealtime()<until) SystemClock.sleep(60);
         if(!selected(d)) return "Watch audio route unavailable.";
         AudioRecord rec=null; AudioTrack track=null;
