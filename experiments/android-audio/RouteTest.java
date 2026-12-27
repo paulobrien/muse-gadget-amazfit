@@ -29,6 +29,8 @@ public final class RouteTest extends Activity {
     private boolean visible, binding;
     private Spinner picker;
     private Button start, refresh, probe;
+    private CheckBox alternate;
+    private int source;
     private boolean keepResult;
     private volatile boolean running;
     private boolean busy;
@@ -47,10 +49,14 @@ public final class RouteTest extends Activity {
         layout.setPadding(pad, 2*pad, pad, 2*pad);
         scroll.addView(layout);
         setContentView(scroll);
-        label(layout,"Muse   /   Audio lab 0.3",28);
-        label(layout,"Test Active 3 voice tries the headset channel, then records and replays three seconds locally if routed. No call or upload.",17);
+        label(layout,"Muse   /   Audio lab 0.4",28);
+        label(layout,"Listen for a short beep. Speak for three seconds when prompted, even if you hear nothing. Local replay only.",17);
         diagnostics=label(layout,"Allow nearby devices to inspect call routes.",16);
         diagnostics.setTextColor(0xff8edbd3);
+        alternate=new CheckBox(this);
+        alternate.setText("Use recognition mic preset");
+        alternate.setChecked(true);
+        layout.addView(alternate);
         probe = button(layout,"Test Active 3 voice",v -> begin(true));
         probe.setEnabled(false);
         button(layout,"Stop",v -> cancel());
@@ -241,6 +247,9 @@ public final class RouteTest extends Activity {
         AudioDeviceInfo device=targeted?null:devices.get(i);
         BluetoothHeadset profile=targeted?(BluetoothHeadset)hfpProxy:null;
         status.removeCallbacks(changed);
+        source=alternate.isChecked()?MediaRecorder.AudioSource.VOICE_RECOGNITION:
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+        alternate.setEnabled(false);
         busy=running=true;
         probe.setEnabled(false); start.setEnabled(false); refresh.setEnabled(false); picker.setEnabled(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -261,11 +270,14 @@ public final class RouteTest extends Activity {
         String a=input.getAddress(), b=output.getAddress();
         return a.isEmpty() || b.isEmpty() || a.equalsIgnoreCase(b);
     }
-    private boolean routed(AudioRecord rec, AudioTrack track, AudioDeviceInfo d, BluetoothDevice target) {
+    private boolean outputReady(AudioTrack track,AudioDeviceInfo d,BluetoothDevice target) {
         AudioDeviceInfo out=track.getRoutedDevice();
+        return selected(d) && out!=null && out.getId()==d.getId() && (target==null || matches(out,target));
+    }
+    private boolean routed(AudioRecord rec, AudioTrack track, AudioDeviceInfo d, BluetoothDevice target) {
+        if(!outputReady(track,d,target)) return false;
         AudioDeviceInfo input=rec.getRoutedDevice();
-        if(!selected(d) || out==null || out.getId()!=d.getId()) return false;
-        return target==null?inputMatches(input,d):matches(input,target) && matches(out,target);
+        return target==null?inputMatches(input,d):matches(input,target);
     }
     private static boolean known(String address) {
         return address!=null && !address.isEmpty() && !address.equals("02:00:00:00:00:00")
@@ -356,6 +368,7 @@ public final class RouteTest extends Activity {
         runOnUiThread(()->{
             status.setText(running?message:"Test stopped");
             running=busy=false;
+            alternate.setEnabled(true);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             refresh.setEnabled(true); picker.setEnabled(true);
             if(visible) scan(); else closeHeadset();
@@ -369,6 +382,53 @@ public final class RouteTest extends Activity {
             try { audio.setMode(AudioManager.MODE_NORMAL); } catch(RuntimeException ignored) {}
         }
     }
+    // Queue a short ramped cue between silence blocks. Never use the phone as a fallback.
+    private static short[] cue() {
+        short[] signal=new short[RATE*16/10];
+        int length=RATE/4;
+        for(int i=0;i<length;i++) {
+            double ramp=Math.min(1,Math.min(i,length-1-i)/160.0);
+            signal[RATE+i]=(short)(3500*ramp*Math.sin(2*Math.PI*800*i/RATE));
+        }
+        return signal;
+    }
+    private static final class Signal {
+        int samples,peak,nonzero,recent;
+        boolean policyKnown,silenced,muted;
+        void add(short[] data,int n) {
+            for(int j=0;j<n;j++) {
+                int v=Math.abs((int)data[j]);
+                if(v>0) nonzero++;
+                peak=Math.max(peak,v);
+                recent=Math.max(recent,v);
+            }
+            samples+=n;
+        }
+        String summary() {
+            return samples+" / "+(3*RATE)+" samples, peak "+peak+", "+nonzero+" nonzero\n"+
+                "Android silenced: "+(silenced?"yes":policyKnown?"no":"unknown")+
+                "   Mic muted: "+(muted?"yes":"no");
+        }
+        String issue() {
+            if(muted) return "Mic mute detected.";
+            if(silenced) return "Android silenced this recorder.";
+            if(samples==0) return "No samples arrived.";
+            if(samples<3*RATE) return "Recording timed out.";
+            if(nonzero==0) return "All samples were zero.";
+            if(peak<32) return "Very low input level.";
+            return null;
+        }
+    }
+    private void inspect(AudioRecord rec,Signal signal) {
+        signal.muted|=audio.isMicrophoneMute();
+        try {
+            AudioRecordingConfiguration config=rec.getActiveRecordingConfiguration();
+            if(config!=null) {
+                signal.policyKnown=true;
+                signal.silenced|=config.isClientSilenced();
+            }
+        } catch(RuntimeException ignored) { /* Optional platform diagnostic. */ }
+    }
     private String loopback(AudioDeviceInfo d,BluetoothDevice target) {
         say("Connecting to the watch…");
         audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
@@ -380,45 +440,103 @@ public final class RouteTest extends Activity {
         short[] block=new short[BLOCK], captured=new short[3*RATE], silence=new short[BLOCK];
         try {
             int pcm=AudioFormat.ENCODING_PCM_16BIT, in=AudioFormat.CHANNEL_IN_MONO, out=AudioFormat.CHANNEL_OUT_MONO;
-            rec=new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,RATE,in,pcm,
-                Math.max(8192, AudioRecord.getMinBufferSize(RATE,in,pcm)));
             track=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(new AudioFormat.Builder().setEncoding(pcm).setSampleRate(RATE).setChannelMask(out).build())
                 .setBufferSizeInBytes(Math.max(4096,AudioTrack.getMinBufferSize(RATE,out,pcm))).build();
-            track.play(); rec.startRecording();
+            say("Checking watch speaker route...");
+            track.play();
+            until=SystemClock.elapsedRealtime()+3500;
+            while(selected(d) && !outputReady(track,d,target) && SystemClock.elapsedRealtime()<until) {
+                if(track.write(silence,0,BLOCK,AudioTrack.WRITE_NON_BLOCKING)<0) return "Speaker startup failed.";
+                SystemClock.sleep(20);
+            }
+            if(!outputReady(track,d,target)) return "No confirmed watch output. Beep skipped.";
+            say("Listen for the watch beep...");
+            short[] signal=cue();
+            int sent=0, head=track.getPlaybackHeadPosition();
+            until=SystemClock.elapsedRealtime()+3200;
+            while(sent<signal.length && SystemClock.elapsedRealtime()<until) {
+                if(!outputReady(track,d,target)) return "Speaker route changed before mic test.";
+                int n=track.write(signal,sent,Math.min(BLOCK,signal.length-sent),AudioTrack.WRITE_NON_BLOCKING);
+                if(n<0) return "Watch output write failed.";
+                sent+=n;
+                if(n==0) SystemClock.sleep(5);
+            }
+            if(sent!=signal.length) return "Watch output stalled before mic test.";
+            // Drain the cue before starting the input, so it cannot count as speech.
+            while(track.getPlaybackHeadPosition()-head<signal.length && SystemClock.elapsedRealtime()<until) {
+                if(!outputReady(track,d,target)) return "Speaker route changed during beep.";
+                SystemClock.sleep(10);
+            }
+            boolean advanced=track.getPlaybackHeadPosition()-head>=signal.length;
+            String report=(source==MediaRecorder.AudioSource.VOICE_RECOGNITION?"Recognition":"Communication")+
+                " / beep "+(advanced?"processed":"unconfirmed")+"\n";
+            if(!outputReady(track,d,target)) return report+"Watch output lost.";
+            say("Checking watch mic...");
+            rec=new AudioRecord(source,RATE,in,pcm,Math.max(8192,AudioRecord.getMinBufferSize(RATE,in,pcm)));
+            if(target!=null) {
+                AudioDeviceInfo input=null;
+                for(AudioDeviceInfo port:audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                    if(matches(port,target)) {
+                        if(input!=null) return report+"Multiple matching inputs. No capture.";
+                        input=port;
+                    }
+                }
+                if(input!=null) rec.setPreferredDevice(input);
+            }
+            if(!running) return "Stopped";
+            rec.startRecording();
             until=SystemClock.elapsedRealtime()+3500;
             while(selected(d) && SystemClock.elapsedRealtime()<until && !routed(rec,track,d,target)) {
                 track.write(silence,0,BLOCK,AudioTrack.WRITE_NON_BLOCKING);
                 rec.read(block,0,BLOCK,AudioRecord.READ_NON_BLOCKING);
                 SystemClock.sleep(20);
             }
-            if(!routed(rec,track,d,target)) return "Could not confirm both Bluetooth routes. No replay.";
-            say("Speak into the watch now • 3 seconds");
-            int pos=0,peak=0;
-            until=SystemClock.elapsedRealtime()+5000;
+            if(!routed(rec,track,d,target)) return report+"Could not confirm both watch routes. No replay.";
+            int pos=0;
+            Signal stats=new Signal();
+            long lastFeed=SystemClock.elapsedRealtime(), next=lastFeed;
+            until=lastFeed+5000;
             while(pos<captured.length && SystemClock.elapsedRealtime()<until) {
-                if(!routed(rec,track,d,target)) return "Bluetooth route changed during capture.";
+                if(!routed(rec,track,d,target)) return report+"Route changed during capture.\n"+stats.summary();
+                long now=SystemClock.elapsedRealtime();
+                if(now>=next) {
+                    inspect(rec,stats);
+                    say("Speak now   "+(3-pos/RATE)+" s left\nLevel "+stats.recent+"   Samples "+pos);
+                    stats.recent=0;
+                    next=now+200;
+                }
                 int n=rec.read(block,0,Math.min(BLOCK,captured.length-pos),AudioRecord.READ_NON_BLOCKING);
-                if(n<0) return "Microphone read failed.";
-                if(n==0){SystemClock.sleep(5);continue;}
-                for(int j=0;j<n;j++) peak=Math.max(peak,Math.abs((int)block[j]));
+                if(n<0) return report+"Microphone read error "+n+"\n"+stats.summary();
+                if(n==0){
+                    if(now-lastFeed>=20) {
+                        track.write(silence,0,BLOCK,AudioTrack.WRITE_NON_BLOCKING);
+                        lastFeed=now;
+                    }
+                    SystemClock.sleep(5);continue;
+                }
+                stats.add(block,n);
                 System.arraycopy(block,0,captured,pos,n); pos+=n;
                 track.write(silence,0,n,AudioTrack.WRITE_NON_BLOCKING);
+                lastFeed=now;
             }
-            if(pos!=captured.length || peak<32) return "No clear microphone signal. Try speaking closer.";
-            say("Playing back through the watch…");
+            inspect(rec,stats);
+            report+=stats.summary()+"\n";
+            String issue=stats.issue();
+            if(issue!=null) return report+issue+" No replay.";
+            say("Playing back through the watch...");
             pos=0; until=SystemClock.elapsedRealtime()+5200;
             while(pos<captured.length && SystemClock.elapsedRealtime()<until) {
-                if(!routed(rec,track,d,target)) return "Bluetooth route changed during playback.";
+                if(!routed(rec,track,d,target)) return report+"Bluetooth route changed during playback.";
                 int n=track.write(captured,pos,Math.min(BLOCK,captured.length-pos),AudioTrack.WRITE_NON_BLOCKING);
-                if(n<0) return "Playback write failed.";
+                if(n<0) return report+"Playback write failed.";
                 pos+=n;
                 if(n==0) SystemClock.sleep(5);
             }
-            if(pos!=captured.length) return "Playback timed out.";
-            for(int i=0;i<20;i++) { if(!routed(rec,track,d,target)) return "Watch route interrupted."; SystemClock.sleep(20); }
-            return "Bluetooth input and output active. Did you hear the full phrase on your watch?";
+            if(pos!=captured.length) return report+"Playback timed out.";
+            for(int i=0;i<20;i++) { if(!routed(rec,track,d,target)) return report+"Watch route interrupted."; SystemClock.sleep(20); }
+            return report+"Replay submitted. Did you hear it on the watch?";
         } finally {
             Arrays.fill(block,(short)0); Arrays.fill(captured,(short)0);
             if(rec!=null) rec.release();
