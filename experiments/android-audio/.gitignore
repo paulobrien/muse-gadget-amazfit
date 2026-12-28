@@ -1,3 +1,7 @@
 /build/
 *.apk
 *.p12
+*.zip
+btsnoop*
+*.pcap*
+bugreport*

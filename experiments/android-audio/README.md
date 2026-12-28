@@ -1,5 +1,27 @@
 # Muse Audio Lab
 
+**Parked after 0.8.** Use the native Zepp app for Muse. Audio Lab is a separate diagnostic APK. It never became a working voice transport. No Android companion is needed to install or run Muse.
+
+## Why we stopped
+
+These were local tests on an Active 3 Premium and an HONOR phone running Android 17. They do not establish a limitation of every watch or phone. The physical test required an audible tone, recognisable speech replay on the watch, no phone fallback and a watch UI that still worked.
+
+| Test | Observation | What it established |
+| --- | --- | --- |
+| 0.1–0.2, idle | The Active was connected for calls. Android exposed zero Bluetooth audio ports and no selectable call route. | Pairing and an available audio path are separate checks. |
+| 0.3–0.4, headset voice mode | The reported route opened. The playback counter advanced with no audible beep. One capture returned 48,000 zero samples with no reported mute or policy silencing. Disconnecting the second watch and changing the mic preset still produced no beep. | A route callback and sample count cannot verify physical audio. |
+| 0.5–0.6, local outgoing call | 0.5 reported an ambiguous activation exception. 0.6 used a phone-call foreground service. Telecom selected the watch briefly and then changed routes. The headset profile was disconnected afterwards. Tapping the paired watch in Android reconnected it. | The 0.5 exception was not isolated. Profile loss did not require unpairing. |
+| 0.7, automatic then requested | In 12 seconds of automatic routing the watch stayed connected but was never selected. With a switch requested at 3.0 s, the voice channel appeared at 3.3 s and the route changed away at 3.4 s. The headset profile stayed up on that run. | The switch deserves investigation. The 0.7 player startup overlapped the failure. |
+| 0.8, delayed player | Switch requested at 3.08 s, watch selected at 3.10 s, channel up at 3.31 s, earpiece at 3.35 s, headset profile down at 5.43 s, then cleanup. | The route lasted about 40 ms after channel detection. Neither player nor recorder had opened. The application ended its call after observing the disconnect. |
+
+These are observation times from app callbacks and sampling. They cannot identify which Bluetooth controller initiated release or establish whether the phone, watch or their interaction caused it. No controller trace was captured. The experiment does not justify adding a second installation, Android permissions and system call UI to the normal Zepp path.
+
+Revisit only with a concrete new lead, such as a firmware change, a second phone for comparison or a watch-answered local incoming call. Establish ordinary calling on the same hardware first. Keep the phone, watch and physical audibility checks separate. No incoming-call test is implemented.
+
+For offline diagnosis, `voice_events.py` reads an existing local Android H4 snoop log or a bug report ZIP containing one. Run `python -B voice_events.py PATH` outside the watch build. Output is limited to timing, controller reason codes and observed phone disconnect commands. It covers all captured voice links and cannot identify the Active on its own. A missing command in an incomplete log proves nothing. The parser has been checked with synthetic events only. Keep raw traces and bug reports outside the repository and issue tracker.
+
+## Reproducing the archived experiment
+
 This independent Android 12+ experiment checks whether the Active 3 Premium can use its Bluetooth calling microphone and speaker while the Muse mini app stays visible. It does not connect to Muse, Zepp APIs or Cloudflare. The app requests microphone, nearby devices and audio routing permissions. It has no network permission.
 
 Build locally from PowerShell 7 with the Android 36 platform, build tools 36.1.0 and Java 21 using `./Build.ps1`. The local debug APK and disposable development signing identity go under the ignored build directory. Use only for personal testing.

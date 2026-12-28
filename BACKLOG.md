@@ -4,7 +4,7 @@
 
 - [ ] Complete the [voice acceptance checks](docs/streaming.md) on the Active first. Compare heard gaps and the final word with 0.6.1.
 - [ ] Verify repeated live microphone prefix matches before prototyping in-memory phone staging.
-- [ ] Verify [Android Bluetooth audio](experiments/android-audio/README.md) on hardware before attempting a persistent relay connection. Keep the Zepp-only option.
+- [x] Park [Android Audio Lab](experiments/android-audio/README.md) after the 0.8 route loss. Keep the native Zepp path as the priority.
 - [ ] Repeat the audio checks on Bip Max after the Active trial.
 
 ## Earlier test baseline 0.5.12

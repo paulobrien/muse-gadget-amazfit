@@ -2,7 +2,7 @@
 
 ## 0.7.0 on Active 3 Premium
 
-The default preview targets the Active 3 Premium. The Bip Max shares the source. Build and deploy each target independently. This is a progressive file player, with a separate [Android audio experiment](../experiments/android-audio/README.md) for full-duplex routing.
+The default preview targets the Active 3 Premium. The Bip Max shares the source. Build and deploy each target independently. The native app plays complete verified files while later files arrive. The separate [Android audio experiment](../experiments/android-audio/README.md) is parked after the watch lost its call route before playback started. No Android APK is needed.
 
 ### Hardware acceptance for this release
 
