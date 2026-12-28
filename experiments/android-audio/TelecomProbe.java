@@ -60,7 +60,8 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     private final long origin=SystemClock.elapsedRealtime();
     private final List<String> events=new ArrayList<>();
     private int previousLink=-1;
-    private boolean switchWindow;
+    private final RouteWindow window=new RouteWindow();
+    private boolean switchWindow, selectedOnce;
     private final Runnable enableSwitch=()->{ switchWindow=true; route(); };
     private final Runnable watchdog=()->finish("Timed out while "+stage+".");
 
@@ -74,10 +75,10 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         this.say=say;
     }
 
-    private synchronized void trace(String label) {
+    synchronized void trace(String label) {
         long ms=SystemClock.elapsedRealtime()-origin;
-        if(events.size()==10) events.remove(0);
-        events.add((ms/1000)+"."+(ms/100%10)+" "+label);
+        if(events.size()==16) events.remove(0);
+        events.add((ms/1000)+"."+(ms/100%10)+(ms/10%10)+" "+label);
     }
     private synchronized String history() { return String.join(" / ",events); }
     // Observe the call profile and the audio channel independently. Never reconnect either.
@@ -90,6 +91,19 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
             previousLink=state;
         }
         return state;
+    }
+    private RouteWindow.Step observe(boolean worker, int link) {
+        RouteWindow.Step step=window.observe(SystemClock.elapsedRealtime(),ready,link==AUDIO,worker);
+        if(step==RouteWindow.Step.SETTLING) {
+            trace("hold");
+            stage="checking route stability";
+            say.accept("Checking the watch route for 2 seconds. No audio yet.");
+        } else if(step==RouteWindow.Step.LOST) {
+            trace("lost");
+            stage="waiting for the watch route to return";
+            say.accept("Route lost before playback. Waiting for Android...");
+        }
+        return step;
     }
     private void linkLost() {
         if(!ended) finish("Watch call connection lost. Tap the Active in Bluetooth settings.");
@@ -108,13 +122,18 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
                     main.post(this::linkLost);
                     break;
                 }
-                if(ready && state==AUDIO && !ended) {
-                    trace("test");
+                RouteWindow.Step step=observe(true,state);
+                if(step==RouteWindow.Step.STOP) {
+                    result="Watch audio dropped before the player opened. No mic or beep.";
+                    break;
+                }
+                if(step==RouteWindow.Step.START && running.getAsBoolean() && ready && !ended) {
+                    trace("stable");
                     stage="testing watch audio";
                     result=audio.apply(()->ready && !ended);
                     break;
                 }
-                SystemClock.sleep(80);
+                SystemClock.sleep(ready?40:80);
             }
             if(!ended && running.getAsBoolean() && result.equals("Stopped"))
                 result="Timed out while "+stage+".";
@@ -279,10 +298,16 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         if(link==DOWN || link==UNKNOWN) { linkLost(); return; }
         CallEndpoint candidate=watchEndpoint(endpoints);
         if(ready) {
-            if(!same(current,chosen)) finish("Telecom switched away from the watch.");
-            else if(!same(candidate,chosen)) finish("Watch endpoint changed in the available list.");
+            if(!same(candidate,chosen)) { finish("Watch endpoint changed in the available list."); return; }
+            if(!same(current,chosen)) ready=false;
+            if(observe(false,link)==RouteWindow.Step.STOP) {
+                finish(window.started()?"Watch route lost during audio checks.":"Route lost before playback.");
+            } else if(!ready && !window.hasSeenAudio()) {
+                finish("Android left the watch before the voice channel opened.");
+            }
             return;
         }
+        if(selectedOnce && !same(candidate,chosen)) { finish("Watch endpoint disappeared."); return; }
         if(candidate==null) {
             int count=0;
             for(CallEndpoint e:endpoints) if(e.getEndpointType()==CallEndpoint.TYPE_BLUETOOTH) count++;
@@ -296,8 +321,10 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
             stage="waiting for Active 3 headset audio";
             say.accept("Telecom selected the watch. Waiting for audio...");
             trace("watch");
+            selectedOnce=true;
             ready=true;
-        } else if(!requested) {
+            observe(false,link);
+        } else if(!requested && !selectedOnce) {
             if(!switchWindow) {
                 stage="waiting for Android to select the watch";
                 say.accept("Watch available. Waiting for automatic routing...");
@@ -322,7 +349,12 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     }
     @Override public void onCallEndpointChanged(CallEndpoint endpoint) {
         if(!ended && !same(current,endpoint)) {
-            trace(endpoint.getEndpointType()==CallEndpoint.TYPE_BLUETOOTH?"BT route":"other route");
+            switch(endpoint.getEndpointType()) {
+                case CallEndpoint.TYPE_BLUETOOTH: trace("BT"); break;
+                case CallEndpoint.TYPE_EARPIECE: trace("earpiece"); break;
+                case CallEndpoint.TYPE_SPEAKER: trace("speaker"); break;
+                default: trace("other route");
+            }
         }
         current=endpoint;
         route();

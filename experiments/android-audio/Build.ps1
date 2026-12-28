@@ -12,7 +12,7 @@ function Invoke-LabTool([string]$tool) {
     & $tool @args
     if ($LASTEXITCODE) { throw "Failed to run $tool" }
 }
-Invoke-LabTool "$java\bin\javac.exe" -encoding UTF-8 --release 11 -classpath $api -d "$out\classes" RouteTest.java TelecomProbe.java
+Invoke-LabTool "$java\bin\javac.exe" -encoding UTF-8 --release 11 -classpath $api -d "$out\classes" RouteTest.java TelecomProbe.java RouteWindow.java
 Invoke-LabTool "$java\bin\jar.exe" cf "$out\classes.jar" -C "$out\classes" .
 Invoke-LabTool "$tools\d8.bat" --lib $api --min-api 31 --output $out "$out\classes.jar"
 Invoke-LabTool "$tools\aapt2.exe" link -I $api --manifest AndroidManifest.xml -o "$out\unsigned.apk"
