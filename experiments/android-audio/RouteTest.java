@@ -19,7 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** Foreground only. No files, network, account or automatic start. */
+/** Foreground only. No stored audio, network or automatic start. */
 public final class RouteTest extends Activity {
     private AudioManager audio;
     private final List<AudioDeviceInfo> devices = new ArrayList<>();
@@ -28,7 +28,9 @@ public final class RouteTest extends Activity {
     private BluetoothProfile hfpProxy;
     private boolean visible, binding;
     private Spinner picker;
-    private Button start, refresh, probe;
+    private Button start, refresh, probe, telecom;
+    private java.util.function.BooleanSupplier callRoute;
+    public static final class LabConnectionService extends android.telecom.ConnectionService {}
     private CheckBox alternate;
     private int source;
     private boolean keepResult;
@@ -49,25 +51,28 @@ public final class RouteTest extends Activity {
         layout.setPadding(pad, 2*pad, pad, 2*pad);
         scroll.addView(layout);
         setContentView(scroll);
-        label(layout,"Muse   /   Audio lab 0.4",28);
-        label(layout,"Listen for a short beep. Speak for three seconds when prompted, even if you hear nothing. Local replay only.",17);
-        diagnostics=label(layout,"Allow nearby devices to inspect call routes.",16);
+        label(layout,"Muse   /   Audio lab 0.5",28);
+        label(layout,"Local call test. No number dialled or audio uploaded. Listen for a beep, then speak when prompted.",17);
+        telecom=button(layout,"Test Active 3 via Telecom",v -> begin(true,true));
+        telecom.setEnabled(false);
+        if(android.os.Build.VERSION.SDK_INT<34) telecom.setVisibility(View.GONE);
+        button(layout,"Stop",v -> cancel());
+        status=label(layout,"Use Find Bluetooth devices to grant mic and nearby device access.",18);
+        diagnostics=label(layout,"Checking the headset profile...",16);
         diagnostics.setTextColor(0xff8edbd3);
         alternate=new CheckBox(this);
-        alternate.setText("Use recognition mic preset");
+        alternate.setText("Recognition mic preset for the older test");
         alternate.setChecked(true);
         layout.addView(alternate);
-        probe = button(layout,"Test Active 3 voice",v -> begin(true));
+        probe = button(layout,"Older headset test",v -> begin(true,false));
         probe.setEnabled(false);
-        button(layout,"Stop",v -> cancel());
-        status = label(layout,"Grant nearby devices and microphone access using Find Bluetooth devices.",18);
         refresh = button(layout,"Find Bluetooth devices", v -> {
             keepResult=false;
             if (permitted()) scan(); else requestPermissions(PERMS,1);
         });
         picker = new Spinner(this);
         layout.addView(picker);
-        start = button(layout,"Test selected route",v -> begin(false));
+        start = button(layout,"Test selected route",v -> begin(false,false));
         start.setEnabled(false);
         button(layout,"Android Bluetooth settings",v -> {
             if(busy) return;
@@ -90,6 +95,13 @@ public final class RouteTest extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] results) {
         super.onRequestPermissionsResult(code,names,results);
+        if(code==2) {
+            keepResult=true;
+            status.setText(checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED
+                ?"Ready. Tap Test Active 3 via Telecom again."
+                :"Enable notifications to get the call end button.");
+            return;
+        }
         if(permitted()) scan();
         else status.setText("Grant both permissions to run the test.");
     }
@@ -100,10 +112,10 @@ public final class RouteTest extends Activity {
     private static boolean activeWatch(BluetoothDevice device) {
         return activeName(device.getName());
     }
-    private static boolean activeName(String name) {
+    static boolean activeName(String name) {
         if(name==null) return false;
         String normal=name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]","");
-        return normal.contains("active3");
+        return normal.matches(".*active3(?![0-9]).*");
     }
     private static String profileState(int state) {
         switch(state) {
@@ -224,17 +236,25 @@ public final class RouteTest extends Activity {
         if(!devices.isEmpty()) picker.setSelection(index);
         start.setEnabled(!devices.isEmpty());
         probe.setEnabled(true);
-        if(!keepResult) status.setText(devices.isEmpty()
-            ?"No Bluetooth route yet. Try Test Active 3 voice."
-            :"Use Test Active 3 voice, or select a route below.");
+        telecom.setEnabled(android.os.Build.VERSION.SDK_INT>=34);
+        if(!keepResult) status.setText(android.os.Build.VERSION.SDK_INT>=34
+            ?"Keep only the Active connected for calls. Zero idle routes is OK."
+            :"Use Older headset test or select a route below.");
         refreshDiagnostics();
         if(adapter!=null && !binding && hfpProxy==null) {
             try { binding=adapter.getProfileProxy(this,listener,BluetoothProfile.HEADSET); }
             catch(RuntimeException ignored) { binding=false; }
         }
     }
-    private void begin(boolean targeted) {
+    private void begin(boolean targeted,boolean useTelecom) {
         if(busy || !permitted()) return;
+        if(useTelecom) {
+            if(android.os.Build.VERSION.SDK_INT<34) return;
+            if(checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
+                return;
+            }
+        }
         int i=picker.getSelectedItemPosition();
         if(!targeted && (i<0 || i>=devices.size())) return;
         keepResult=true;
@@ -247,13 +267,14 @@ public final class RouteTest extends Activity {
         AudioDeviceInfo device=targeted?null:devices.get(i);
         BluetoothHeadset profile=targeted?(BluetoothHeadset)hfpProxy:null;
         status.removeCallbacks(changed);
-        source=alternate.isChecked()?MediaRecorder.AudioSource.VOICE_RECOGNITION:
+        telecom.setEnabled(false);
+        source=!useTelecom && alternate.isChecked()?MediaRecorder.AudioSource.VOICE_RECOGNITION:
             MediaRecorder.AudioSource.VOICE_COMMUNICATION;
         alternate.setEnabled(false);
         busy=running=true;
         probe.setEnabled(false); start.setEnabled(false); refresh.setEnabled(false); picker.setEnabled(false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(()->runTest(device,profile),"watch-audio").start();
+        new Thread(()->runTest(device,profile,useTelecom),"watch-audio").start();
     }
     private void say(String s) {
         runOnUiThread(()->{if(running) status.setText(s);});
@@ -261,6 +282,7 @@ public final class RouteTest extends Activity {
     private void cancel() { running=false; }
     @Override protected void onPause() { cancel(); super.onPause(); }
     private boolean selected(AudioDeviceInfo d) {
+        if(callRoute!=null) return running && callRoute.getAsBoolean();
         AudioDeviceInfo current=audio.getCommunicationDevice();
         return running && current!=null && current.getId()==d.getId() &&
             audio.getMode()==AudioManager.MODE_IN_COMMUNICATION;
@@ -272,6 +294,7 @@ public final class RouteTest extends Activity {
     }
     private boolean outputReady(AudioTrack track,AudioDeviceInfo d,BluetoothDevice target) {
         AudioDeviceInfo out=track.getRoutedDevice();
+        if(callRoute!=null) return selected(d) && matches(out,target);
         return selected(d) && out!=null && out.getId()==d.getId() && (target==null || matches(out,target));
     }
     private boolean routed(AudioRecord rec, AudioTrack track, AudioDeviceInfo d, BluetoothDevice target) {
@@ -302,7 +325,7 @@ public final class RouteTest extends Activity {
         for(BluetoothDevice d:profile.getConnectedDevices()) if(profile.isAudioConnected(d)) return true;
         return false;
     }
-    private String testActive(BluetoothHeadset profile) {
+    private String testActive(BluetoothHeadset profile,boolean useTelecom) {
         BluetoothDevice target=null;
         for(BluetoothDevice d:profile.getConnectedDevices()) if(activeWatch(d)) {
             if(target!=null) return "Several Active 3 headsets connected. Leave only one connected.";
@@ -311,6 +334,16 @@ public final class RouteTest extends Activity {
         if(target==null) return "No Active 3 found by name on the headset profile.";
         if(!running || inUse(profile) || audio.getMode()!=AudioManager.MODE_NORMAL)
             return "Another audio session is active.";
+        if(useTelecom && android.os.Build.VERSION.SDK_INT>=34) {
+            if(profile.getConnectedDevices().size()!=1) return "Keep only the Active 3 connected for calls.";
+            final BluetoothDevice watch=target;
+            return new TelecomProbe(this,()->running,this::say).run(
+                ()->profile.isAudioConnected(watch), selected->{
+                    callRoute=selected;
+                    try { return loopback(null,watch); }
+                    finally { callRoute=null; }
+                });
+        }
         AudioDeviceInfo route=activeRoute(target);
         if(route==null) {
             say("Checking Android communication mode...");
@@ -360,9 +393,9 @@ public final class RouteTest extends Activity {
         return other?"Voice channel opened. Could not identify a unique Active route."
             :"Voice channel opened. Android still offers no Bluetooth route.";
     }
-    private void runTest(AudioDeviceInfo d,BluetoothHeadset profile) {
+    private void runTest(AudioDeviceInfo d,BluetoothHeadset profile,boolean useTelecom) {
         String result;
-        try { result=profile==null?measure(d,null):testActive(profile); }
+        try { result=profile==null?measure(d,null):testActive(profile,useTelecom); }
         catch(RuntimeException e) { result="Audio test failed ("+e.getClass().getSimpleName()+")"; }
         final String message=result;
         runOnUiThread(()->{
@@ -431,10 +464,14 @@ public final class RouteTest extends Activity {
     }
     private String loopback(AudioDeviceInfo d,BluetoothDevice target) {
         say("Connecting to the watch…");
-        audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
-        if(!audio.setCommunicationDevice(d)) return "Android declined the watch route.";
-        long until=SystemClock.elapsedRealtime()+30000;
-        while(!selected(d) && running && SystemClock.elapsedRealtime()<until) SystemClock.sleep(60);
+        long until;
+        // Telecom owns call routing. Never start SCO or override device selection in that mode.
+        if(callRoute==null) {
+            audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if(!audio.setCommunicationDevice(d)) return "Android declined the watch route.";
+            until=SystemClock.elapsedRealtime()+30000;
+            while(!selected(d) && running && SystemClock.elapsedRealtime()<until) SystemClock.sleep(60);
+        }
         if(!selected(d)) return "Watch audio route unavailable.";
         AudioRecord rec=null; AudioTrack track=null;
         short[] block=new short[BLOCK], captured=new short[3*RATE], silence=new short[BLOCK];
@@ -475,7 +512,7 @@ public final class RouteTest extends Activity {
             if(!outputReady(track,d,target)) return report+"Watch output lost.";
             say("Checking watch mic...");
             rec=new AudioRecord(source,RATE,in,pcm,Math.max(8192,AudioRecord.getMinBufferSize(RATE,in,pcm)));
-            if(target!=null) {
+            if(target!=null && callRoute==null) {
                 AudioDeviceInfo input=null;
                 for(AudioDeviceInfo port:audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
                     if(matches(port,target)) {
@@ -485,7 +522,7 @@ public final class RouteTest extends Activity {
                 }
                 if(input!=null) rec.setPreferredDevice(input);
             }
-            if(!running) return "Stopped";
+            if(!outputReady(track,d,target)) return report+"Watch output lost before capture.";
             rec.startRecording();
             until=SystemClock.elapsedRealtime()+3500;
             while(selected(d) && SystemClock.elapsedRealtime()<until && !routed(rec,track,d,target)) {

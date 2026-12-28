@@ -1,0 +1,265 @@
+package com.paulobrien.muse.audiotest;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Person;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.OutcomeReceiver;
+import android.os.SystemClock;
+import android.telecom.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/** Android 14+. One user-initiated, self-managed loopback. No dial intent or remote party. */
+final class TelecomProbe implements CallControlCallback, CallEventCallback {
+    private static final String CHANNEL="lab-local-call";
+    private static final int NOTICE=501;
+    private final Context app;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final Executor executor;
+    private final NotificationManager notifications;
+    private final BooleanSupplier running;
+    private final Consumer<String> say;
+    private final String action="com.paulobrien.muse.audiotest.END."+UUID.randomUUID();
+    private final BroadcastReceiver hangup=new BroadcastReceiver() {
+        @Override public void onReceive(Context c,Intent i) {
+            if(action.equals(i.getAction())) finish("Ended from notification.");
+        }
+    };
+    // Session state changes run on main. Only these fields cross to the audio worker.
+    private volatile boolean ready, ended, released;
+    private volatile String failure, stage="adding the local call";
+    private boolean bound, posted, active, requested, closing;
+    private CallControl control;
+    private CallEndpoint current, chosen;
+    private List<CallEndpoint> endpoints=Collections.emptyList();
+    private final Runnable watchdog=()->finish("Timed out while "+stage+".");
+
+    TelecomProbe(Context c,BooleanSupplier running,Consumer<String> say) {
+        app=c.getApplicationContext();
+        executor=app.getMainExecutor();
+        notifications=app.getSystemService(NotificationManager.class);
+        this.running=running;
+        this.say=say;
+    }
+
+    // Worker entry point. Never block Android's Telecom callbacks on audio or vice versa.
+    String run(BooleanSupplier headsetConnected, Function<BooleanSupplier,String> audio) {
+        String result="Stopped";
+        main.post(this::start);
+        try {
+            long deadline=SystemClock.elapsedRealtime()+20000;
+            while(running.getAsBoolean() && !ended && SystemClock.elapsedRealtime()<deadline) {
+                if(ready && headsetConnected.getAsBoolean()) {
+                    stage="testing watch audio";
+                    result=audio.apply(()->ready && !ended);
+                    break;
+                }
+                SystemClock.sleep(80);
+            }
+            if(!ended && running.getAsBoolean() && result.equals("Stopped"))
+                result="Timed out while "+stage+".";
+        } finally {
+            main.post(()->finish(null));
+            long until=SystemClock.elapsedRealtime()+3500;
+            while(!released && SystemClock.elapsedRealtime()<until) SystemClock.sleep(40);
+        }
+        return "Telecom / "+(failure==null?result:failure)+
+            (released?"":"\nCall end unconfirmed. Check the call notification.");
+    }
+
+    private void start() {
+        if(!running.getAsBoolean()) { finish(null); return; }
+        String step="Registration";
+        try {
+            TelecomManager tm=app.getSystemService(TelecomManager.class);
+            if(tm==null) { finish("Telecom unavailable."); return; }
+            notifications.createNotificationChannel(new NotificationChannel(
+                CHANNEL,"Local audio test",NotificationManager.IMPORTANCE_LOW));
+            if(!notifications.areNotificationsEnabled() ||
+                notifications.getNotificationChannel(CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE) {
+                finish("Enable Audio Lab call notifications first."); return;
+            }
+            PhoneAccountHandle handle=new PhoneAccountHandle(
+                new ComponentName(app,app.getPackageName()),"local-echo");
+            tm.registerPhoneAccount(PhoneAccount.builder(handle,"Muse Audio Lab")
+                .setCapabilities(PhoneAccount.CAPABILITY_SUPPORTS_TRANSACTIONAL_OPERATIONS)
+                .addSupportedUriScheme("muse-audio").build());
+            CallAttributes attrs=new CallAttributes.Builder(handle,CallAttributes.DIRECTION_OUTGOING,
+                "Muse audio test",Uri.parse("muse-audio:local"))
+                .setCallType(CallAttributes.AUDIO_CALL).setCallCapabilities(0).build();
+            step="Add call";
+            app.registerReceiver(hangup,new IntentFilter(action),Context.RECEIVER_NOT_EXPORTED);
+            bound=true;
+            main.postDelayed(watchdog,35000);
+            if(!running.getAsBoolean()) { finish(null); return; }
+            say.accept("Starting local Telecom call...");
+            tm.addCall(attrs,executor,new OutcomeReceiver<CallControl,CallException>() {
+                @Override public void onResult(CallControl call) {
+                    control=call;
+                    if(ended || !running.getAsBoolean()) { finish(null); return; }
+                    try {
+                        postNotification();
+                        stage="activating the call";
+                        control.setActive(executor,transaction("Activate",()->{
+                            active=true;
+                            stage="waiting for a Bluetooth call endpoint";
+                            say.accept("Call active. Looking for the Active 3...");
+                            route();
+                        }));
+                    } catch(RuntimeException e) { fail("Activate",e); }
+                }
+                @Override public void onError(CallException e) { fail("Add call",e); }
+            },this,this);
+        } catch(RuntimeException e) { fail(step,e); }
+    }
+
+    private void postNotification() {
+        Person person=new Person.Builder().setName("Muse local audio test").build();
+        Intent end=new Intent(action).setPackage(app.getPackageName());
+        PendingIntent button=PendingIntent.getBroadcast(app,0,end,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification note=new Notification.Builder(app,CHANNEL)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setStyle(Notification.CallStyle.forOngoingCall(person,button))
+            .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
+            .setContentText("Local speaker and microphone check").build();
+        notifications.notify(NOTICE,note);
+        posted=true;
+    }
+
+    private OutcomeReceiver<Void,CallException> transaction(String op,Runnable success) {
+        return new OutcomeReceiver<Void,CallException>() {
+            @Override public void onResult(Void unused) { if(!ended) success.run(); }
+            @Override public void onError(CallException e) { if(!ended) fail(op,e); }
+        };
+    }
+    private void fail(String op,Exception e) {
+        finish(op+" failed ("+(e instanceof CallException?"Telecom "+((CallException)e).getCode():
+            e.getClass().getSimpleName())+").");
+    }
+
+    private static boolean same(CallEndpoint a,CallEndpoint b) {
+        return a!=null && b!=null && a.getEndpointType()==b.getEndpointType()
+            && a.getIdentifier().equals(b.getIdentifier());
+    }
+    // Only run with exactly one connected HFP headset, verified as the Active by the caller.
+    // Android may expose a generic label. The actual SCO and ports are checked independently.
+    static CallEndpoint watchEndpoint(List<CallEndpoint> list) {
+        CallEndpoint only=null;
+        for(CallEndpoint e:list) if(e.getEndpointType()==CallEndpoint.TYPE_BLUETOOTH) {
+            if(only!=null) return null;
+            only=e;
+        }
+        if(only==null) return null;
+        String name=String.valueOf(only.getEndpointName()).trim();
+        return RouteTest.activeName(name) || name.equalsIgnoreCase("Bluetooth") ? only : null;
+    }
+    private void route() {
+        if(!active || ended || !running.getAsBoolean()) return;
+        CallEndpoint candidate=watchEndpoint(endpoints);
+        if(ready) {
+            if(!same(current,chosen) || !same(candidate,chosen)) finish("Watch call route changed. Stopped.");
+            return;
+        }
+        if(candidate==null) {
+            int count=0;
+            for(CallEndpoint e:endpoints) if(e.getEndpointType()==CallEndpoint.TYPE_BLUETOOTH) count++;
+            stage=count==0?"waiting for a Bluetooth endpoint":"identifying the Active ("+count+" Bluetooth routes)";
+            say.accept("Call active. Bluetooth endpoints: "+count+". Waiting for the Active 3.");
+            return;
+        }
+        if(requested && !same(candidate,chosen)) { finish("Watch endpoint changed during setup."); return; }
+        chosen=candidate;
+        if(same(current,chosen)) {
+            stage="waiting for Active 3 headset audio";
+            say.accept("Telecom selected the watch. Waiting for audio...");
+            ready=true;
+        } else if(!requested) {
+            requested=true;
+            stage="switching to the watch";
+            say.accept("Requesting the watch call route...");
+            try { control.requestCallEndpointChange(chosen,executor,new OutcomeReceiver<Void,CallException>() {
+                @Override public void onResult(Void unused) { route(); }
+                @Override public void onError(CallException e) {
+                    // Automatic Bluetooth selection can race an explicit request.
+                    if(!ended && !same(current,chosen)) fail("Watch route",e);
+                }
+            }); }
+            catch(RuntimeException e) { fail("Watch route",e); }
+        }
+    }
+    @Override public void onAvailableCallEndpointsChanged(List<CallEndpoint> list) {
+        endpoints=new ArrayList<>(list); route();
+    }
+    @Override public void onCallEndpointChanged(CallEndpoint endpoint) { current=endpoint; route(); }
+    @Override public void onMuteStateChanged(boolean muted) { if(muted) finish("Telecom reports mute. Stopped."); }
+    @Override public void onEvent(String event,Bundle extras) {}
+    @Override public void onCallStreamingFailed(int reason) {}
+    @Override public void onCallStreamingStarted(Consumer<Boolean> ack) { ack.accept(false); }
+    @Override public void onAnswer(int type,Consumer<Boolean> ack) { ack.accept(false); }
+    @Override public void onSetActive(Consumer<Boolean> ack) { ack.accept(!ended && running.getAsBoolean()); }
+    @Override public void onSetInactive(Consumer<Boolean> ack) {
+        ready=false;
+        ack.accept(true);
+        main.post(()->finish("Call suspended by Android."));
+    }
+    @Override public void onDisconnect(DisconnectCause cause,Consumer<Boolean> ack) {
+        control=null;
+        finish("Call ended by Android or the watch.");
+        ack.accept(true);
+    }
+
+    private void finish(String reason) {
+        if(!ended) {
+            failure=reason;
+            ended=true;
+            ready=false;
+            main.removeCallbacks(watchdog);
+        }
+        // A late addCall success after cancellation must also be disconnected.
+        if(control==null) { cleanup(); return; }
+        if(closing) return;
+        closing=true;
+        disconnect(0);
+    }
+    private void disconnect(int attempt) {
+        if(control==null) { cleanup(); return; }
+        try {
+            control.disconnect(new DisconnectCause(DisconnectCause.LOCAL),executor,
+                new OutcomeReceiver<Void,CallException>() {
+                    @Override public void onResult(Void unused) { control=null; cleanup(); }
+                    @Override public void onError(CallException e) {
+                        if(e.getCode()==CallException.CODE_CALL_IS_NOT_BEING_TRACKED) {
+                            control=null; cleanup();
+                        } else retry(attempt);
+                    }
+                });
+        } catch(RuntimeException e) { retry(attempt); }
+    }
+    private void retry(int attempt) {
+        if(attempt<2) main.postDelayed(()->disconnect(attempt+1),400);
+        else closing=false; // Keep the notification's hang-up action usable.
+    }
+    private void cleanup() {
+        if(posted) { notifications.cancel(NOTICE); posted=false; }
+        if(bound) { app.unregisterReceiver(hangup); bound=false; }
+        released=true;
+    }
+}

@@ -4,18 +4,27 @@ This independent Android 12+ experiment checks whether the Active 3 Premium can 
 
 Build locally from PowerShell 7 with the Android 36 platform, build tools 36.1.0 and Java 21 using `./Build.ps1`. The local debug APK and disposable development signing identity go under the ignored build directory. Use only for personal testing.
 
-1. Enable Bluetooth calls in Zepp for the Active. Finish any calls, set a comfortable voice volume and open Muse on the watch.
-2. Tap **Find Bluetooth devices**, grant both permissions and wait for the headset profile line. Refresh itself never records.
-3. Tap **Test Active 3 voice** even if selectable routes is zero. Keep the phone app visible. Leave **Use recognition mic preset** checked. Listen for the watch beep, then speak for three seconds when prompted even if the beep was inaudible. Keep the phone away from the watch. Stop or leaving the app cancels the test.
-4. Check whether you hear the full phrase on the watch, whether the phone stays quiet and whether Muse stays visible. A system call screen taking over is useful evidence. Note the final message before refreshing.
+## Android 14 and newer - local Telecom test
 
-## Interpreting Audio Lab 0.4
+1. Enable Bluetooth calls in Zepp for the Active 3 Premium. Disconnect other call headsets, including any second watch. Finish all calls and set a comfortable call volume. Open Muse on the watch.
+2. In Audio Lab, grant microphone and nearby device access via **Find Bluetooth devices** if needed. Wait for the Active 3 headset profile to show up. Zero idle routes is normal on some phones.
+3. Tap **Test Active 3 via Telecom**. Allow notifications for the hang-up control, then tap the test again. This registers an app-owned local outgoing call with Android. The phone and watch may show a call screen or local call history. No number is dialled. Audio Lab has no phone dialling or Internet permission.
+4. Keep Audio Lab visible. Listen for the beep on the watch. When the phone says **Speak now**, talk into the watch for three seconds even if the beep was inaudible. Check for replay on the watch, whether Muse stays visible and the final sample counts.
+5. The test hangs up automatically. Stop, leaving the activity, or the notification hang-up button cancels it. If call release is unconfirmed, check the notification and hang up. A 35-second watchdog also requests disconnect.
 
-The speaker test plays a brief tone before opening the recorder. "Beep processed" means the Android playback head advanced. Only the listener can confirm physical sound. If capture fails, repeat with **Use recognition mic preset** unchecked to compare the original communication preset. No speech recognition service is involved.
+The experiment uses the Android 14 [TelecomManager.addCall API](https://developer.android.com/reference/android/telecom/TelecomManager#addCall(android.telecom.CallAttributes,%20java.util.concurrent.Executor,%20android.os.OutcomeReceiver,%20android.telecom.CallControlCallback,%20android.telecom.CallEventCallback)) with a self-managed account. Telecom manages endpoint selection. The app waits for one matching Bluetooth endpoint, Active headset audio and a verified watch output before the tone. It checks both actual ports during capture and replay. Endpoint or port changes abort the test. Only a communication microphone preset is used here. This test cannot establish voice quality over a network.
+
+## Earlier headset experiment (Android 12 and newer)
+
+Tap **Older headset test** to repeat the 0.4 experiment without registering a Telecom call. The recognition checkbox applies only to that test and the manual selection test. The Android 14 Telecom control is hidden on older phones.
+
+## Reading the results
+
+The speaker test plays a brief tone before opening the recorder. "Beep processed" means the Android playback head advanced. Only the listener can confirm physical sound. For the earlier test, clear **Recognition mic preset** to compare the communication preset. No speech recognition service is involved.
 
 The live level is the largest absolute sample in the latest interval. The last result shows total samples (48,000 for three seconds), peak, nonzero count and whether the system reported mute or capture silencing at any check. Zero samples means no data arrived. A full buffer of zeros means the audio path delivered digital silence. Incomplete recordings, muted or silenced input and peaks below 32 skip replay. A nonzero signal alone cannot identify speech. The route counts refresh after the temporary voice channel closes.
 
-## Understanding the test
+## How the earlier headset test works
 
 A connected headset can still have no selectable call route. Classic/dual describes the radio type. LE Audio can remain disconnected for a classic hands-free connection. Neither phone-wide profile status nor the Bluetooth port count identifies a particular watch.
 
