@@ -2,6 +2,11 @@
 
 ## Active 3 Premium 0.7.0
 
+- [x] Document [native voice trade-offs and offline studies](docs/native-voice-study.md).
+- [ ] Compare count-to-ten controls with long uploads and lookup handoffs separately. Measure Stop to playback and time waiting for the next closed file.
+- [ ] Prototype overlapping safe relay preparation with upload after Stop. Test expiry, cancellation and ambiguous submission before enabling it.
+- [ ] Probe consecutive player preparation with two generated files on the Active.
+
 - [ ] Complete the [voice acceptance checks](docs/streaming.md) on the Active first. Compare heard gaps and the final word with 0.6.1.
 - [ ] Verify repeated live microphone prefix matches before prototyping in-memory phone staging.
 - [x] Park [Android Audio Lab](experiments/android-audio/README.md) after the 0.8 route loss. Keep the native Zepp path as the priority.

@@ -3,6 +3,20 @@ from metrics import measurements, summary
 
 
 class MetricsTest(unittest.TestCase):
+    def test_response_groups(self):
+        common = dict(minute=100, outcome='reply', flow=True, uploadMs=500, firstDataMs=2500)
+        rows = [dict(common, responses=1, audibleMs=3400, responseSplits=2),
+                dict(common, responses=1, audibleMs=3900),
+                dict(common, responses=2, audibleMs=3700, maxShortfallMs=1600),
+                dict(common, responseSplits=1, flow=False),
+                dict(common, responses=2, outcome='cancelled', audibleMs=12000)]
+        report = dict(limit=500, turns=rows)
+        self.assertNotIn('by protocol', summary(report, now=6000))
+        result = summary(report, now=6000, by_response=True)
+        self.assertRegex(result, r'flow\s+single\s+2\s+0\.500\(2\)\s+2\.000\(2\)\s+1\.150\(2\)\s+3\.650\(2\)')
+        self.assertRegex(result, r'flow\s+multi\s+1\s+.*1\.600\(1\)')
+        self.assertRegex(result, r'other\s+unknown\s+1\s+0\.500\(1\)\s+2\.000\(1\)\s+-\s+-')
+
     def test_recording_rate_and_packing(self):
         t = dict(minute=100, outcome='reply', recordKbps=13.6, replyKbps=10,
                  questionBytes=16500, uploadBytes=15450)

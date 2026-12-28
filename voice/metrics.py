@@ -34,7 +34,30 @@ def measurements(row):
     return values
 
 
-def summary(report, days=30, recent=5, now=None):
+def response_groups(replies):
+    """Keep different delivery protocols and missing response counts separate."""
+    groups = {}
+    for reply in replies:
+        row = measurements(reply)
+        count = row.get('responses', 0)
+        kind = 'single' if count == 1 else 'multi' if count > 1 else 'unknown'
+        protocol = 'flow' if reply.get('flow') is True else 'other'
+        if 'toPlay' in row and 'firstDataMs' in row and row['toPlay'] >= row['firstDataMs']:
+            row['toStart'] = row['toPlay'] - row['firstDataMs']
+        groups.setdefault((protocol, kind), []).append(row)
+    lines = ['', 'Completed replies by protocol and Muse response count. Multiple responses do not prove a lookup.',
+             'Median seconds (sample count). Start is the player event. Gap is the largest incoming shortfall.',
+             'Protocol Count      N       Upload    ACK->data  Data->start        Start          Gap        Saved']
+    for (protocol, kind), rows in sorted(groups.items()):
+        cells = []
+        for field in ('uploadMs', 'waiting', 'toStart', 'toPlay', 'maxShortfallMs', 'totalMs'):
+            sample = [r[field] for r in rows if field in r]
+            cells.append(f'{median(sample)/1000:.3f}({len(sample)})' if sample else '-')
+        lines.append(f'{protocol:8} {kind:8} {len(rows):3}' + ''.join(f'{v:>13}' for v in cells))
+    return lines
+
+
+def summary(report, days=30, recent=5, now=None, by_response=False):
     cutoff = int(((time() if now is None else now) - days * 86400) // 60)
     turns = [r for r in report['turns'] if r['minute'] >= cutoff]
     replies = [r for r in turns if r['outcome'] == 'reply']
@@ -96,6 +119,8 @@ def summary(report, days=30, recent=5, now=None):
     add('Question packing saved %', 'packedPercent', divisor=1)
     add('Upload kB/s', 'up', divisor=1)
     add('Download kB/s', 'down', divisor=1)
+    if replies and by_response:
+        lines.extend(response_groups(replies))
     if turns and recent:
         lines += ['', 'UTC minute         Outcome     Question    Answer     Relay     Saved     Start    Excess  Reply kbps  Mic kbps']
         for turn in turns[:recent]:
@@ -140,6 +165,7 @@ if __name__ == '__main__':
     parser.add_argument('--avatars', action='store_true', help='Show private avatar activity instead of voice timings')
     parser.add_argument('--days', type=int, default=30)
     parser.add_argument('--recent', type=int, default=5)
+    parser.add_argument('--by-response', action='store_true', help='Separate single and multi-response replies by protocol')
     args = parser.parse_args()
     if not (1 <= args.days <= 30 and 0 <= args.recent <= 500):
         parser.error('Use 1 to 30 days and 0 to 500 recent turns.')
@@ -155,6 +181,6 @@ if __name__ == '__main__':
                 detail = ' '.join(f'{k}={row[k]}' for k in ('bytes','attempt','percent','elapsedMs','dueMs','lateMs','skipped') if k in row)
                 print(f"{dt:%Y-%m-%d %H:%M} UTC  {row['origin']:10} {row['screen']:7} {row['part']:8} {row['action']:14} {detail}")
         else:
-            print(summary(admin('metrics', {}, bip=args.bip), args.days, args.recent))
+            print(summary(admin('metrics', {}, bip=args.bip), args.days, args.recent, by_response=args.by_response))
     except Exception as error:
         parser.exit(1, f'Timing report unavailable ({type(error).__name__}).\n')
