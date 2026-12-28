@@ -51,7 +51,7 @@ public final class RouteTest extends Activity {
         layout.setPadding(pad, 2*pad, pad, 2*pad);
         scroll.addView(layout);
         setContentView(scroll);
-        label(layout,"Muse   /   Audio lab 0.5",28);
+        label(layout,"Muse   /   Audio lab 0.6",28);
         label(layout,"Local call test. No number dialled or audio uploaded. Listen for a beep, then speak when prompted.",17);
         telecom=button(layout,"Test Active 3 via Telecom",v -> begin(true,true));
         telecom.setEnabled(false);

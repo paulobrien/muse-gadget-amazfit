@@ -5,6 +5,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Person;
+import android.app.Service;
+import android.content.pm.ServiceInfo;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -45,7 +47,10 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     // Session state changes run on main. Only these fields cross to the audio worker.
     private volatile boolean ready, ended, released;
     private volatile String failure, stage="adding the local call";
-    private boolean bound, posted, active, requested, closing;
+    private boolean bound, active, requested, closing;
+    // Main thread only. A late service launch cannot take over a different call.
+    private static TelecomProbe owner;
+    private CallService service;
     private CallControl control;
     private CallEndpoint current, chosen;
     private List<CallEndpoint> endpoints=Collections.emptyList();
@@ -88,6 +93,7 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         if(!running.getAsBoolean()) { finish(null); return; }
         String step="Registration";
         try {
+            if(owner!=null) { finish("End the previous local call first."); return; }
             TelecomManager tm=app.getSystemService(TelecomManager.class);
             if(tm==null) { finish("Telecom unavailable."); return; }
             notifications.createNotificationChannel(new NotificationChannel(
@@ -114,34 +120,73 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
                 @Override public void onResult(CallControl call) {
                     control=call;
                     if(ended || !running.getAsBoolean()) { finish(null); return; }
+                    if(owner!=null) { finish("An earlier local call is still closing."); return; }
+                    owner=TelecomProbe.this;
+                    stage="starting the call service";
                     try {
-                        postNotification();
-                        stage="activating the call";
-                        control.setActive(executor,transaction("Activate",()->{
-                            active=true;
-                            stage="waiting for a Bluetooth call endpoint";
-                            say.accept("Call active. Looking for the Active 3...");
-                            route();
-                        }));
-                    } catch(RuntimeException e) { fail("Activate",e); }
+                        Intent launch=new Intent(app,CallService.class).setAction(action);
+                        if(app.startForegroundService(launch)==null) finish("Call service unavailable.");
+                    } catch(RuntimeException e) { fail("Start call service",e); }
                 }
                 @Override public void onError(CallException e) { fail("Add call",e); }
             },this,this);
         } catch(RuntimeException e) { fail(step,e); }
     }
 
-    private void postNotification() {
+    /** Notification and call lifetime only. The visible activity still owns all audio. */
+    public static final class CallService extends Service {
+        private TelecomProbe session;
+        @Override public android.os.IBinder onBind(Intent unused) { return null; }
+        @Override public int onStartCommand(Intent intent,int flags,int startId) {
+            TelecomProbe next=owner;
+            if(next==null || intent==null || !next.action.equals(intent.getAction())) {
+                if(session==null) stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            if(session==next) return START_NOT_STICKY;
+            session=next;
+            next.service=this;
+            next.promote(this);
+            return START_NOT_STICKY;
+        }
+        @Override public void onDestroy() {
+            if(session!=null && session.service==this) {
+                session.service=null;
+                session.finish("Android stopped the call service.");
+            }
+            super.onDestroy();
+        }
+    }
+
+    private void promote(CallService host) {
+        if(ended || !running.getAsBoolean()) { finish(null); return; }
+        Notification note;
+        try { note=callNotification(); }
+        catch(RuntimeException e) { fail("Build notification",e); return; }
+        try { host.startForeground(NOTICE,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL); }
+        catch(RuntimeException e) { fail("Post call notification",e); return; }
+        stage="activating the call";
+        try {
+            control.setActive(executor,transaction("Activate",()->{
+                active=true;
+                stage="waiting for a Bluetooth call endpoint";
+                say.accept("Call active. Looking for the Active 3...");
+                route();
+            }));
+        } catch(RuntimeException e) { fail("Set active",e); }
+    }
+
+    private Notification callNotification() {
         Person person=new Person.Builder().setName("Muse local audio test").build();
         Intent end=new Intent(action).setPackage(app.getPackageName());
         PendingIntent button=PendingIntent.getBroadcast(app,0,end,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification note=new Notification.Builder(app,CHANNEL)
+        return new Notification.Builder(app,CHANNEL)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setStyle(Notification.CallStyle.forOngoingCall(person,button))
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
             .setContentText("Local speaker and microphone check").build();
-        notifications.notify(NOTICE,note);
-        posted=true;
     }
 
     private OutcomeReceiver<Void,CallException> transaction(String op,Runnable success) {
@@ -151,8 +196,23 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         };
     }
     private void fail(String op,Exception e) {
-        finish(op+" failed ("+(e instanceof CallException?"Telecom "+((CallException)e).getCode():
-            e.getClass().getSimpleName())+").");
+        String reason=e.getClass().getSimpleName();
+        if(e instanceof CallException) reason="Telecom "+((CallException)e).getCode();
+        else {
+            // Do not display raw exception messages containing device or account identifiers.
+            String detail=String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if(detail.contains("callstyle")) reason+=" / CallStyle";
+            else if(detail.contains("foreground service")) reason+=" / foreground service";
+            else if(detail.contains("channel")) reason+=" / channel";
+            else if(detail.contains("icon")) reason+=" / icon";
+            for(StackTraceElement frame:e.getStackTrace()) {
+                String cls=frame.getClassName();
+                if(!cls.startsWith("android.") || cls.startsWith("android.os.")) continue;
+                reason+="\n"+cls.substring(cls.lastIndexOf('.')+1)+"."+frame.getMethodName();
+                break;
+            }
+        }
+        finish(op+" failed ("+reason+").");
     }
 
     private static boolean same(CallEndpoint a,CallEndpoint b) {
@@ -258,7 +318,13 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         else closing=false; // Keep the notification's hang-up action usable.
     }
     private void cleanup() {
-        if(posted) { notifications.cancel(NOTICE); posted=false; }
+        if(owner==this) owner=null;
+        if(service!=null) {
+            CallService host=service;
+            service=null;
+            try { host.stopForeground(Service.STOP_FOREGROUND_REMOVE); }
+            finally { host.stopSelf(); }
+        }
         if(bound) { app.unregisterReceiver(hangup); bound=false; }
         released=true;
     }
