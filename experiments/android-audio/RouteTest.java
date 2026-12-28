@@ -31,7 +31,8 @@ public final class RouteTest extends Activity {
     private Button start, refresh, probe, telecom;
     private java.util.function.BooleanSupplier callRoute;
     public static final class LabConnectionService extends android.telecom.ConnectionService {}
-    private CheckBox alternate;
+    private CheckBox alternate, requestSwitch;
+    private boolean allowSwitch;
     private int source;
     private boolean keepResult;
     private volatile boolean running;
@@ -51,8 +52,11 @@ public final class RouteTest extends Activity {
         layout.setPadding(pad, 2*pad, pad, 2*pad);
         scroll.addView(layout);
         setContentView(scroll);
-        label(layout,"Muse   /   Audio lab 0.6",28);
+        label(layout,"Muse   /   Audio lab 0.7",28);
         label(layout,"Local call test. No number dialled or audio uploaded. Listen for a beep, then speak when prompted.",17);
+        requestSwitch=new CheckBox(this);
+        requestSwitch.setText("Request watch route after 3 seconds");
+        if(android.os.Build.VERSION.SDK_INT>=34) layout.addView(requestSwitch);
         telecom=button(layout,"Test Active 3 via Telecom",v -> begin(true,true));
         telecom.setEnabled(false);
         if(android.os.Build.VERSION.SDK_INT<34) telecom.setVisibility(View.GONE);
@@ -67,7 +71,6 @@ public final class RouteTest extends Activity {
         probe = button(layout,"Older headset test",v -> begin(true,false));
         probe.setEnabled(false);
         refresh = button(layout,"Find Bluetooth devices", v -> {
-            keepResult=false;
             if (permitted()) scan(); else requestPermissions(PERMS,1);
         });
         picker = new Spinner(this);
@@ -241,6 +244,7 @@ public final class RouteTest extends Activity {
             ?"Keep only the Active connected for calls. Zero idle routes is OK."
             :"Use Older headset test or select a route below.");
         refreshDiagnostics();
+        refresh.setText("Refresh Bluetooth status");
         if(adapter!=null && !binding && hfpProxy==null) {
             try { binding=adapter.getProfileProxy(this,listener,BluetoothProfile.HEADSET); }
             catch(RuntimeException ignored) { binding=false; }
@@ -270,6 +274,8 @@ public final class RouteTest extends Activity {
         telecom.setEnabled(false);
         source=!useTelecom && alternate.isChecked()?MediaRecorder.AudioSource.VOICE_RECOGNITION:
             MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+        allowSwitch=requestSwitch.isChecked();
+        requestSwitch.setEnabled(false);
         alternate.setEnabled(false);
         busy=running=true;
         probe.setEnabled(false); start.setEnabled(false); refresh.setEnabled(false); picker.setEnabled(false);
@@ -337,8 +343,10 @@ public final class RouteTest extends Activity {
         if(useTelecom && android.os.Build.VERSION.SDK_INT>=34) {
             if(profile.getConnectedDevices().size()!=1) return "Keep only the Active 3 connected for calls.";
             final BluetoothDevice watch=target;
-            return new TelecomProbe(this,()->running,this::say).run(
-                ()->profile.isAudioConnected(watch), selected->{
+            return new TelecomProbe(this,()->running,this::say,allowSwitch,()->{
+                if(profile.getConnectionState(watch)!=BluetoothProfile.STATE_CONNECTED) return TelecomProbe.DOWN;
+                return profile.isAudioConnected(watch)?TelecomProbe.AUDIO:TelecomProbe.UP;
+            }).run(selected->{
                     callRoute=selected;
                     try { return loopback(null,watch); }
                     finally { callRoute=null; }
@@ -401,6 +409,7 @@ public final class RouteTest extends Activity {
         runOnUiThread(()->{
             status.setText(running?message:"Test stopped");
             running=busy=false;
+            requestSwitch.setEnabled(true);
             alternate.setEnabled(true);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             refresh.setEnabled(true); picker.setEnabled(true);

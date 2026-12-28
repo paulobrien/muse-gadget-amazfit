@@ -27,6 +27,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 
 /** Android 14+. One user-initiated, self-managed loopback. No dial intent or remote party. */
 final class TelecomProbe implements CallControlCallback, CallEventCallback {
@@ -54,9 +55,18 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     private CallControl control;
     private CallEndpoint current, chosen;
     private List<CallEndpoint> endpoints=Collections.emptyList();
+    private final boolean allowSwitch;
+    private final IntSupplier linkState;
+    private final long origin=SystemClock.elapsedRealtime();
+    private final List<String> events=new ArrayList<>();
+    private int previousLink=-1;
+    private boolean switchWindow;
+    private final Runnable enableSwitch=()->{ switchWindow=true; route(); };
     private final Runnable watchdog=()->finish("Timed out while "+stage+".");
 
-    TelecomProbe(Context c,BooleanSupplier running,Consumer<String> say) {
+    TelecomProbe(Context c,BooleanSupplier running,Consumer<String> say,boolean allowSwitch,IntSupplier linkState) {
+        this.allowSwitch=allowSwitch;
+        this.linkState=linkState;
         app=c.getApplicationContext();
         executor=app.getMainExecutor();
         notifications=app.getSystemService(NotificationManager.class);
@@ -64,14 +74,42 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         this.say=say;
     }
 
+    private synchronized void trace(String label) {
+        long ms=SystemClock.elapsedRealtime()-origin;
+        if(events.size()==10) events.remove(0);
+        events.add((ms/1000)+"."+(ms/100%10)+" "+label);
+    }
+    private synchronized String history() { return String.join(" / ",events); }
+    // Observe the call profile and the audio channel independently. Never reconnect either.
+    static final int DOWN=0, UP=1, AUDIO=2, UNKNOWN=3;
+    private synchronized int sample() {
+        int state;
+        try { state=linkState.getAsInt(); } catch(RuntimeException ignored) { state=UNKNOWN; }
+        if(state!=previousLink) {
+            trace(state==AUDIO?"audio up":state==UP?"HFP only":state==DOWN?"HFP down":"HFP unknown");
+            previousLink=state;
+        }
+        return state;
+    }
+    private void linkLost() {
+        if(!ended) finish("Watch call connection lost. Tap the Active in Bluetooth settings.");
+    }
+
     // Worker entry point. Never block Android's Telecom callbacks on audio or vice versa.
-    String run(BooleanSupplier headsetConnected, Function<BooleanSupplier,String> audio) {
+    String run(Function<BooleanSupplier,String> audio) {
         String result="Stopped";
+        if(sample()!=UP) return "Check the Active call connection before testing.";
         main.post(this::start);
         try {
-            long deadline=SystemClock.elapsedRealtime()+20000;
+            long deadline=SystemClock.elapsedRealtime()+(allowSwitch?20000:12000);
             while(running.getAsBoolean() && !ended && SystemClock.elapsedRealtime()<deadline) {
-                if(ready && headsetConnected.getAsBoolean()) {
+                int state=sample();
+                if(state==DOWN || state==UNKNOWN) {
+                    main.post(this::linkLost);
+                    break;
+                }
+                if(ready && state==AUDIO && !ended) {
+                    trace("test");
                     stage="testing watch audio";
                     result=audio.apply(()->ready && !ended);
                     break;
@@ -85,7 +123,8 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
             long until=SystemClock.elapsedRealtime()+3500;
             while(!released && SystemClock.elapsedRealtime()<until) SystemClock.sleep(40);
         }
-        return "Telecom / "+(failure==null?result:failure)+
+        sample();
+        return "Telecom / "+(failure==null?result:failure)+"\n"+history()+
             (released?"":"\nCall end unconfirmed. Check the call notification.");
     }
 
@@ -119,6 +158,7 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
             tm.addCall(attrs,executor,new OutcomeReceiver<CallControl,CallException>() {
                 @Override public void onResult(CallControl call) {
                     control=call;
+                    trace("added");
                     if(ended || !running.getAsBoolean()) { finish(null); return; }
                     if(owner!=null) { finish("An earlier local call is still closing."); return; }
                     owner=TelecomProbe.this;
@@ -169,6 +209,8 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         try {
             control.setActive(executor,transaction("Activate",()->{
                 active=true;
+                trace("active");
+                if(allowSwitch) main.postDelayed(enableSwitch,3000);
                 stage="waiting for a Bluetooth call endpoint";
                 say.accept("Call active. Looking for the Active 3...");
                 route();
@@ -233,9 +275,12 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     }
     private void route() {
         if(!active || ended || !running.getAsBoolean()) return;
+        int link=sample();
+        if(link==DOWN || link==UNKNOWN) { linkLost(); return; }
         CallEndpoint candidate=watchEndpoint(endpoints);
         if(ready) {
-            if(!same(current,chosen) || !same(candidate,chosen)) finish("Watch call route changed. Stopped.");
+            if(!same(current,chosen)) finish("Telecom switched away from the watch.");
+            else if(!same(candidate,chosen)) finish("Watch endpoint changed in the available list.");
             return;
         }
         if(candidate==null) {
@@ -250,8 +295,15 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
         if(same(current,chosen)) {
             stage="waiting for Active 3 headset audio";
             say.accept("Telecom selected the watch. Waiting for audio...");
+            trace("watch");
             ready=true;
         } else if(!requested) {
+            if(!switchWindow) {
+                stage="waiting for Android to select the watch";
+                say.accept("Watch available. Waiting for automatic routing...");
+                return;
+            }
+            trace("request");
             requested=true;
             stage="switching to the watch";
             say.accept("Requesting the watch call route...");
@@ -268,7 +320,13 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
     @Override public void onAvailableCallEndpointsChanged(List<CallEndpoint> list) {
         endpoints=new ArrayList<>(list); route();
     }
-    @Override public void onCallEndpointChanged(CallEndpoint endpoint) { current=endpoint; route(); }
+    @Override public void onCallEndpointChanged(CallEndpoint endpoint) {
+        if(!ended && !same(current,endpoint)) {
+            trace(endpoint.getEndpointType()==CallEndpoint.TYPE_BLUETOOTH?"BT route":"other route");
+        }
+        current=endpoint;
+        route();
+    }
     @Override public void onMuteStateChanged(boolean muted) { if(muted) finish("Telecom reports mute. Stopped."); }
     @Override public void onEvent(String event,Bundle extras) {}
     @Override public void onCallStreamingFailed(int reason) {}
@@ -288,8 +346,11 @@ final class TelecomProbe implements CallControlCallback, CallEventCallback {
 
     private void finish(String reason) {
         if(!ended) {
-            failure=reason;
             ended=true;
+            sample();
+            trace("end");
+            main.removeCallbacks(enableSwitch);
+            failure=reason;
             ready=false;
             main.removeCallbacks(watchdog);
         }
