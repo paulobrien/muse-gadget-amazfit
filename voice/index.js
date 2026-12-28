@@ -2,7 +2,7 @@ import { converted, loadSheet, storeSheet } from './sheets.js'
 import { TurnHistory, avatarClientActions } from './history.js'
 import { Container, getContainer } from '@cloudflare/containers'
 import { DurableObject } from 'cloudflare:workers'
-import { random, digest, vault } from './vault.js'
+import { random, digest, vault, hex } from './vault.js'
 
 export class Voice extends Container {
   defaultPort = 8080
@@ -120,7 +120,7 @@ export class Room extends DurableObject {
       const companion=this.env?.SETUP_PROFILE==='bip-max' && !!(await store.get('companion'))
       return send({paired:!!current,linked:!!phone,confirmed:keyPattern.test(phone),companion,last:this.last,
         setupProfile:this.env?.SETUP_PROFILE==='bip-max'?'bip-max':'active',avatarProtocol:2,lastKnownChecks:true,retryTimers:true,active:!!(this.lock || this.job?.expires>Date.now() || this.chat?.until>Date.now() ||
-          this.preparing || this.prepared?.until>Date.now() || this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
+          this.uploading || this.upload?.until>Date.now() || this.preparing || this.prepared?.until>Date.now() || this.refresh || this.largeRefresh || this.motionRefresh || this.poseDownload)})
     }
     if (path === '/admin/probe') {
       if (!current || this.lock) return busy()
@@ -132,7 +132,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 34) {
+          if ((await this.engine({health:true})).version !== 35) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -370,7 +370,25 @@ export class Room extends DurableObject {
       // Only an explicit recording preflight can prepare an unregistered
       // media link. A normal status check still sends only a health probe.
       const now=Date.now()
-      if (body.prepare===1 && allowed===fingerprint && !this.lock && !this.job &&
+      if (!lab && Number.isInteger(body.upload) && body.upload>=0 && body.upload<=0xffffffff &&
+          allowed===fingerprint && !this.lock && !this.job && !this.chat && !this.uploading &&
+          (!this.uploadAfter || now>=this.uploadAfter)) {
+        // This post-Stop lookup is independent of the speculative recording
+        // hint. Neither can register, submit audio or renew credentials.
+        const ticket=this.prepared?.user===fingerprint && this.prepared.until>now ?
+          this.prepared.ticket : random()
+        const entry={ticket,user:fingerprint,id:body.upload,lease:random(),
+          revision:hex(current.iv),until:now+8000}
+        this.upload=entry
+        this.uploadAfter=now+3000
+        this.uploading=vault(this.env.VAULT,null,current).then(device=>{
+          if (this.upload!==entry || this.lock || this.chat || this.job || Date.now()>=entry.until) return
+          const {node_id,noise_host,vm_id,api_url_v2,access_token}=device
+          return this.engine({prepare:true,ticket,lease:entry.lease,
+            device:{node_id,noise_host,vm_id,api_url_v2,access_token}})
+        }).catch(()=>{}).finally(()=>{this.uploading=null})
+        this.ctx.waitUntil(this.uploading)
+      } else if (body.prepare===1 && allowed===fingerprint && !this.lock && !this.job &&
           !this.chat && !this.preparing && (!this.prepareAfter || now>=this.prepareAfter)) {
         const ticket=random()
         this.prepared={ticket,user:fingerprint,until:now+35000}
@@ -456,10 +474,16 @@ export class Room extends DurableObject {
       return send({error:'Chat ended'})
     }
     if (!body.previous && this.chat) this.endChat(this.chat.id)
-    const ticket=body.flow===1 && !body.previous && this.prepared?.user===fingerprint &&
+    const upload=this.upload
+    this.upload=null
+    const match=upload && body.flow===1 && body.multi===true && !body.previous &&
+      upload.user===fingerprint && upload.id===body.upload && upload.until>Date.now() &&
+      upload.revision===hex(current.iv)
+    const lease=match ? upload.lease : undefined
+    const ticket=match ? upload.ticket : body.flow===1 && !body.previous && this.prepared?.user===fingerprint &&
       this.prepared.until>Date.now() ? this.prepared.ticket : undefined
     this.prepared=null
-    const job = this.job = {id:random(),user:fingerprint,ticket,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
+    const job = this.job = {id:random(),user:fingerprint,ticket,lease,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
       flow:body.flow===1 && body.multi===true, adaptive:body.adaptive===true,
       multi:body.multi===true && body.early===true && body.stream===true && body.continuous===true && body.growing===true,
@@ -837,7 +861,7 @@ export class Room extends DurableObject {
     if (device.node_id!==next.device.node_id || device.vm_id!==next.device.vm_id)
       return {error:'Pairing changed',reason:'lookup'}
     if (job && (this.job!==job || job.cancelled)) return {error:'Reply interrupted'}
-    const retry=await this.engine({...args,device:next.device},onClip,job)
+    const retry=await this.engine({...args,lease:undefined,device:next.device},onClip,job)
     return retry.renew || retry.rotate ? {error:'Refresh failed',reason:'lookup'} : retry
   }
 
@@ -890,7 +914,7 @@ export class Room extends DurableObject {
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
       const rate=job.growing && job.adaptive ? {replyKbps} : {}
-      const options={audio,inputSpeed,...(job.flow && job.multi ? {flow:1,ticket:job.ticket} : {}),...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
+      const options={audio,inputSpeed,...(job.flow && job.multi ? {flow:1,ticket:job.ticket,...(job.lease ? {lease:job.lease} : {})} : {}),...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
       const result=job.previous ? await this.engine(options,onClip,job)
         : await this.invoke(current,options,job.stream ? onClip : null,job)
       if (result.finished===true) {

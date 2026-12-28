@@ -70,6 +70,9 @@ def summary(report, days=30, recent=5, now=None, by_response=False):
     flow=[r for r in replies if r.get('flow')]
     if flow:
         lines.append(f"Progressive replies {len(flow)}, prepared media reused {sum(bool(r.get('mediaReused')) for r in flow)}")
+        attempts = [r for r in flow if 'lookupReused' in r]
+        if attempts:
+            lines.append(f"Upload lookup reused {sum(r['lookupReused'] is True for r in attempts)} of {len(attempts)} matched hints")
     if rows:
         lines += ['', 'Seconds unless marked. Relay and watch intervals overlap.',
                   f"{'Reply measurements':36} {'n':>4} {'median':>8} {'p90':>8}"]

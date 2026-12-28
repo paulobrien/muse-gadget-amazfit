@@ -1,5 +1,14 @@
 # Progressive voice on Zepp OS
 
+## 0.7.1 trial on Active 3 Premium
+
+The Active device sources opt in to two changes. The Bip Max continues to use the previous policy. See the [baseline study](native-voice-study.md) for the control protocol and simulated trade-offs.
+
+- After Stop, the side service hints that the saved question is about to cross Bluetooth. Engine 35 performs the fresh Muse VM lookup during upload and can prepare a missing media connection. The Worker binds the result to one phone, recording ID and encrypted credential revision. The engine keeps the minimum VM route for at most eight seconds. Cancelled uploads cannot start a call. A slow or failed hint, stale pairing or early finish falls back to normal lookup. Existing Chat follow-ups reuse their call. There is no microphone upload before Stop.
+- At a quiet join the first closed file can start with 800 ms of its successor staged if the observed link delivers at least 2.2 kB/s, transport time stays within 80% of the audio duration and the next batch arrives within its duration plus 100 ms. The combined audio must cover at least 2.6 seconds. Otherwise hold 1.6 seconds or wait for the next verified file, whichever comes first. After first playback begins, each verified successor can join the player queue without waiting for another reserve. A Muse response boundary still releases immediately. Every playable file retains the length and CRC checks.
+
+Use three count-to-ten questions with Chat off, then one longer question requesting the same answer. Listen for missing, repeated or delayed numbers. Check Replay and then try a lookup with an acknowledgement. The private metrics command `python voice/metrics.py --by-response` shows successful upload lookup reuse among matched hints, separately from media reuse. Compare the first player event and listen for gaps. Results from simulation alone cannot establish a hardware speedup.
+
 ## 0.7.0 on Active 3 Premium
 
 See the [native voice study](native-voice-study.md) for a counting control, upload and playback simulations, and the measurement plan.

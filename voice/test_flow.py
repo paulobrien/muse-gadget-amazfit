@@ -134,3 +134,33 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await spare.wait(None,asyncio.current_task()),{'error':'Connection expired'})
             self.assertIsNone(spare.submit(('test',),call))
             call.assert_not_awaited()
+
+class UploadLookup(unittest.TestCase):
+    def test_only_completed_matching_audio_claims_one_fresh_lookup(self):
+        device = dict(node_id='test', noise_host='test', vm_id='vm', api_url_v2='local', access_token='test')
+        vm = dict(vm_id='vm', vm_auth_token='example', ignored='omit')
+        hint = dict(device=device, ticket='t'*64, lease='l'*64)
+        submit = dict(hint, audio='AAAA', multi=True, flow=1)
+        with (patch.object(server, '_upload', None),
+              patch.object(server.server_hosts, 'api_allowed', return_value=True),
+              patch.object(server.server_hosts, 'noise_allowed', return_value=True),
+              patch.object(server.muse_api, 'api_root', return_value='test'),
+              patch.object(server.muse_api, 'fetch_vms_with_status', return_value=([vm], 200)) as lookup,
+              patch.object(server, 'prepare_media', return_value={'prepared':True}),
+              patch.object(server, 'exchange', new_callable=AsyncMock, side_effect=lambda *a, **kw: {}) as exchange):
+            self.assertTrue(server.turn(dict(hint,prepare=True))['prepared'])
+            exchange.assert_not_awaited()
+            self.assertEqual(set(server._upload[2]), {'vm_id','vm_auth_token'})
+            self.assertEqual(server.turn(submit)['error'], 'Clip format')
+            with patch.object(server, 'decode', return_value=TONE):
+                foreign = server.turn(dict(submit, ticket='x'*64))
+                self.assertFalse(foreign['timings']['lookupReused'])
+                self.assertTrue(server.turn(submit)['timings']['lookupReused'])
+                self.assertEqual(lookup.call_count,2)
+                self.assertFalse(server.turn(submit)['timings']['lookupReused'])
+                self.assertEqual(lookup.call_count,3)
+                server.turn(dict(hint, prepare=True))
+                owner, _, route = server._upload
+                server._upload = owner, 0, route
+                self.assertFalse(server.turn(submit)['timings']['lookupReused'])
+                self.assertIsNone(server._upload)

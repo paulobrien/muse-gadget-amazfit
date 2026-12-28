@@ -8,8 +8,9 @@ import {startVoice,VOICE_FILE,checksum,partFile} from '../lib/voice.js'
 
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
-async function simulate({profile=null,response=false,finished=false,statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
+async function simulate({activeVoice=false,profile=null,response=false,finished=false,statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
   const downloaded=[],opened=[]
+  let hint
   let statusChecks=0, turns=0, packedUp=false, packedDown=false
   function audio(ms,seed) {
     if (!framed) return Buffer.alloc(Math.round(ms*2.65),seed)
@@ -35,8 +36,14 @@ async function simulate({profile=null,response=false,finished=false,statusDelay=
     settings:{settingsStorage:{getItem:()=> 'test'}},
     setTimeout:schedule,clearTimeout:clear,Date:{now:()=>now},
     fetch:async ({url,body})=>{
-      if (url.endsWith('/status')) { statusChecks++; if(statusDelay && statusChecks===1) await delay(statusDelay); return {body:{ready:true}} }
+      if (url.endsWith('/status')) {
+        if (JSON.parse(body).upload!=null) hint=JSON.parse(body).upload
+        statusChecks++; if(statusDelay && statusChecks===1) await delay(statusDelay); return {body:{ready:true}} }
       if (url.endsWith('/turn')) {
+        if (activeVoice) {
+          assert.equal(typeof hint,'number')
+          assert.equal(JSON.parse(body).upload,hint)
+        } else assert.equal(JSON.parse(body).upload,undefined)
         assert.deepEqual(Buffer.from(JSON.parse(body).audio,'base64'),question)
         assert.equal(!!JSON.parse(body).early,early)
         if(response) assert.equal(JSON.parse(body).multi,true)
@@ -101,7 +108,7 @@ async function simulate({profile=null,response=false,finished=false,statusDelay=
     if (cancel) schedule(()=>stop(),1)
   }
   const io={
-    now:()=>now,every:schedule,cancel:clear,read:()=>question,
+    activeVoice,now:()=>now,every:schedule,cancel:clear,read:()=>question,
     size:path=>files.get(path),writePart:save,writeVoice:buf=>save(VOICE_FILE,buf),
     appendVoice(buf,at,path=VOICE_FILE) {
       assert.equal(files.get(path),at)
@@ -301,4 +308,18 @@ test('early quiet file waits for a reserve even on fast links',async()=>{
   assert.ok(run.opened[0].at<run.playback[0].time)
   const longer=await simulate({...options,durations:[800,800,980,800,800,800,160]})
   assert.equal(longer.opened[0].at,longer.saved[3])
+})
+
+test('Active overlaps a prepared upload and adapts the first verified quiet join to delivery pace',async()=>{
+  const options={preflightAge:2500,early:true,framed:true,durations:[800,800,320,800,800,800,160],latency:800,packet:120}
+  const baseline=await simulate(options)
+  const fast=await simulate({...options,activeVoice:true})
+  assert.equal(fast.opened[0].ms,1920)
+  assert.equal(fast.opened[0].at,fast.saved[3])
+  assert.equal(baseline.opened[0].at,baseline.saved[4])
+  assert.ok(fast.opened[0].at<baseline.opened[0].at)
+  for (const change of [{latency:1250},{packet:720}]) {
+    const slow=await simulate({...options,activeVoice:true,...change})
+    assert.ok(slow.opened[0].at>=slow.saved[4])
+  }
 })

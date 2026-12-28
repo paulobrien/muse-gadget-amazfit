@@ -1325,3 +1325,38 @@ test('recording preflight is phone-bound, single-use and never sends a refresh t
   assert.equal(sent.flow,1)
   assert.equal(room.prepared,null)
 })
+
+test('post-Stop lookup belongs to one Active upload and an unchanged pairing',async()=>{
+  for (const mode of ['match','different','expired','rotated','bip']) {
+    const {room,storage,post}=await setup(true)
+    room.env={VAULT:'a'.repeat(64),SETUP_PROFILE:mode==='bip'?'bip-max':'active'}
+    const device={node_id:'fixture',noise_host:'test',vm_id:'example',api_url_v2:'test',access_token:'example',refresh_token:'private'}
+    storage.set('device',await vault(room.env.VAULT,device))
+    const calls=[]
+    room.engine=async args=>{calls.push(args);return {prepared:true}}
+    await post('status',{prepare:1})
+    await room.preparing
+    await post('status',{upload:123})
+    await room.uploading
+    await post('status',{upload:123})
+    assert.equal(calls.length,mode==='bip'?1:2)
+    if (mode!=='bip') {
+      assert.equal(calls[1].ticket,calls[0].ticket)
+      assert.equal(calls[1].lease.length,64)
+      assert.equal(calls[1].device.refresh_token,undefined)
+      assert.equal(calls[1].audio,undefined)
+    }
+    if (mode==='expired') room.upload.until=0
+    if (mode==='rotated') storage.set('device',await vault(room.env.VAULT,device))
+    let submitted=0
+    room.invoke=async (_,args)=>{
+      submitted++
+      assert.equal(args.lease,mode==='match'?calls[1].lease:undefined)
+      return {error:'test'}
+    }
+    await post('turn',{audio:'abcd',upload:mode==='different'?124:123,flow:1,multi:true,early:true,stream:true,continuous:true,growing:true})
+    await room.job.pending
+    assert.equal(room.upload,null)
+    assert.equal(submitted,1)
+  }
+})

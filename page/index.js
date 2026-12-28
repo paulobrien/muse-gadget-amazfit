@@ -6,7 +6,7 @@ import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetD
 import { createSession, FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
 import { BasePage } from '@zeppos/zml/base-page'
-import { buildView } from '../lib/view'
+import { buildView, activeVoice } from '../lib/view'
 
 function size(path = FILE) {
   try {
@@ -87,7 +87,7 @@ Page(BasePage({
       },
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
-      opus: codec.OPUS,
+      opus: codec.OPUS, activeVoice,
       size, erase, eraseReply, awake, readChat, saveChat,
       request: (data, options) => this.request(data, options),
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),

@@ -659,6 +659,41 @@ class PreparedMedia:
 
 _spare = None
 
+# One post-Stop lookup, scoped to a server-generated ticket and the
+# encrypted credential revision checked by the Worker. Keep only VM
+# routing information in RAM. A miss never delays an ordinary lookup.
+_upload = None
+
+
+def forget_upload(owner):
+    global _upload
+    with _guard:
+        if _upload and _upload[0] == owner:
+            _upload = None
+
+
+def remember_upload(owner, vm, deadline):
+    global _upload
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not vm.get('vm_auth_token'):
+        return
+    route = {'vm_id': muse_api.vm_session_id(vm), 'vm_auth_token': vm['vm_auth_token']}
+    with _guard:
+        _upload = (owner, deadline, route)
+    timer = threading.Timer(remaining, forget_upload, args=(owner,))
+    timer.daemon = True
+    timer.start()
+
+
+def claim_upload(owner):
+    global _upload
+    with _guard:
+        if _upload and _upload[0] == owner:
+            _, deadline, vm = _upload
+            _upload = None
+            if time.monotonic() < deadline:
+                return vm
+
 
 def media_owner(ticket, device, vm):
     return (ticket, device['node_id'], device['noise_host'], muse_api.vm_session_id(vm))
@@ -825,7 +860,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':34}
+        return {'version':35}
     if 'previewFrame' in payload:
         try:
             return preview_frame(payload['previewFrame'])
@@ -876,7 +911,17 @@ def turn(payload, emit=None):
         # Commit rotation in the encrypted vault before any voice connection.
         return {'rotate': {k: tokens[k] for k in ('access_token', 'refresh_token')}}
     lookup = time.monotonic()
-    vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
+    lease = payload.get('lease')
+    owner = None
+    if ticket and isinstance(lease, str) and len(lease) == 64:
+        owner = (lease, ticket, d['node_id'], d['noise_host'], d['vm_id'], api)
+    cached = claim_upload(owner) if owner and pcm and metrics.get('flow') else None
+    if owner and pcm:
+        metrics['lookupReused'] = cached is not None
+    if cached is not None:
+        vms, status = [cached], 200
+    else:
+        vms, status = muse_api.fetch_vms_with_status(d['access_token'], api)
     metrics['lookupMs'] = elapsed(lookup)
     if status == 401:
         return {'renew': True}
@@ -888,6 +933,8 @@ def turn(payload, emit=None):
     if len(matches) != 1:
         return {'error': 'Check Muse VM'}
     if prepare:
+        if owner:
+            remember_upload(owner, matches[0], lookup + 8)
         return prepare_media(ticket, d, matches[0])
     try:
         if portrait:

@@ -80,7 +80,7 @@ export class TurnHistory {
     const t=last?.timings
     copyMs(relay,t,durations)
     if ([10,14,16,18].includes(t?.replyKbps)) relay.replyKbps=t.replyKbps
-    for (const field of ['flow','mediaReused','controlReused','endAck','drained','settled','limited']) {
+    for (const field of ['flow','lookupReused','mediaReused','controlReused','endAck','drained','settled','limited']) {
       if (typeof t?.[field]==='boolean') relay[field]=t[field]
     }
     for (const field of ['speed','parts','inputFrames','sentFrames','responses','responseSplits','audioChunks','gapNewResponse']) {
