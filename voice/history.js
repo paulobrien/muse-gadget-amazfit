@@ -1,5 +1,5 @@
 // Private timing history in the existing Room SQLite store. Accept only
-// known scalars. Never persist a turn ID, token, transcript, audio or error text.
+// known scalars and bounded numeric handoff rows. Never persist a turn ID, token, transcript, audio or error text.
 export const avatarClientActions=['converted','cacheHit','cacheLost','cached','cacheFailed','queued','sent','failed','stalled',
   'cancelled','listener','outboxError','transferError','downloadError','convertError','retry','sending',
   'missing','installed','kept','rejected','failedFile','error','instant','noHint','hintExpired','baseChanged',
@@ -89,7 +89,7 @@ export class TurnHistory {
     const outcome=job.cancelled?'cancelled':(job.result?.audio || job.result?.finished===true)?'reply':'failed'
     if (job.stream && job.progress) {
       relay.fast=job.early===true
-      copyMs(relay,job.progress,['headMs','firstBatchMs','headReadyMs'])
+      copyMs(relay,job.progress,['headMs','firstBatchMs','headReadyMs','secondMs','secondReadyMs'])
       if (outcome!=='reply') {
         // The final engine envelope may never arrive. Do not retain audio,
         // job identifiers, exceptions or arbitrary request fields.
@@ -113,6 +113,11 @@ export class TurnHistory {
     copyMs(watch,body,['totalMs','startMs','uploadMs','firstDataMs'])
     if (valid(body.audibleMs) && body.audibleMs<=body.totalMs) watch.audibleMs=Math.round(body.audibleMs)
     if (valid(servedMs)) watch.servedMs=servedMs
+    if (body.rx && Number.isInteger(body.rx.batches) && valid(body.rx.batches,100000)) {
+      watch.rx={batches:body.rx.batches}
+      copyMs(watch.rx,body.rx,['linkMs','linkWaitMs','phoneWaitMs','maxPhoneWaitMs',
+        'maxTransferMs','firstVerifiedMs','secondVerifiedMs'])
+    }
     // Full recording bitrate, then the trimmed question before and after
     // Bluetooth packing. Only store a complete set of bounded numbers.
     const {recordKbps,questionBytes,uploadBytes}=body
@@ -129,6 +134,23 @@ export class TurnHistory {
     const written=this.sql.exec('UPDATE turn_metrics SET watch=? WHERE seq=? AND watch IS NULL RETURNING seq',
       JSON.stringify(watch),seq).toArray()
     return written.length===1
+  }
+  playback(seq,sample) {
+    const {files,joined,switches,partial,edges}=sample
+    if (![files,joined,switches].every(n=>Number.isInteger(n) && valid(n,100000)) ||
+        files<2 || ![0,1].includes(partial) || joined+switches+1>files ||
+        (!partial && joined+switches+1!==files) ||
+        !Array.isArray(edges) || edges.length!==Math.min(switches,6) ||
+        !edges.every(row=>Array.isArray(row) && row.length===5 &&
+          row.every(n=>Number.isInteger(n) && valid(n)) && row[4]<=1)) return false
+    const playback={files,joined,switches,partial,edges}
+    copyMs(playback,sample,['reserveMs','maxGapMs','maxWaitMs','maxSwitchMs','totalWaitMs','totalSwitchMs'])
+    const [row]=this.sql.exec('SELECT relay FROM turn_metrics WHERE seq=?',seq).toArray()
+    if (!row) return false
+    const relay=JSON.parse(row.relay)
+    if (relay.playback) return false
+    this.sql.exec('UPDATE turn_metrics SET relay=? WHERE seq=?',JSON.stringify({...relay,playback}),seq)
+    return true
   }
   list(now=Date.now()) {
     this.prune(now)

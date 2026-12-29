@@ -122,6 +122,33 @@ def summary(report, days=30, recent=5, now=None, by_response=False):
     add('Question packing saved %', 'packedPercent', divisor=1)
     add('Upload kB/s', 'up', divisor=1)
     add('Download kB/s', 'down', divisor=1)
+    downloads = [measurements(t['rx']) for t in replies if isinstance(t.get('rx'), dict)]
+    plays = [measurements(t['playback']) for t in replies if isinstance(t.get('playback'), dict)]
+    if downloads:
+        add('Initial link check', 'linkMs', downloads)
+        add('Speak waiting for link', 'linkWaitMs', downloads)
+        add('First file verified on watch', 'firstVerifiedMs', downloads)
+        add('Second file verified on watch', 'secondVerifiedMs', downloads)
+        add('Second file ready at relay', 'secondReadyMs')
+        add('Longest phone wait after data', 'maxPhoneWaitMs', downloads)
+        add('Longest transfer less phone wait', 'maxTransferMs', downloads)
+    if plays:
+        full = [p for p in plays if p.get('partial') == 0]
+        lines.append(f'Multipart reports {len(plays)}, final clip started {len(full)}')
+        add('Audio ahead at first start', 'reserveMs', full)
+        switches = [p for p in full if p.get('switches', 0)]
+        add('Largest watch gap', 'maxGapMs', switches)
+        add('Longest wait for next file', 'maxWaitMs', switches)
+        add('Longest local player switch', 'maxSwitchMs', switches)
+        if recent:
+            lines += ['', 'Watch handoffs in ms, first six per reply. New=1 starts a new Muse response.',
+                      'UTC minute           From      To    Wait   Local    New']
+            for turn in replies[:recent]:
+                sample = turn.get('playback') or {}
+                dt = datetime.fromtimestamp(turn['minute']*60, timezone.utc)
+                for edge in sample.get('edges', [])[:6]:
+                    if isinstance(edge, list) and len(edge) == 5 and all(type(n) is int for n in edge):
+                        lines.append(f'{dt:%Y-%m-%d %H:%M}  ' + ''.join(f'{n:7}' for n in edge))
     if replies and by_response:
         lines.extend(response_groups(replies))
     if turns and recent:

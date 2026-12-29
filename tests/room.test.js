@@ -1362,3 +1362,39 @@ test('post-Stop lookup belongs to one Active upload and an unchanged pairing',as
     assert.equal(submitted,1)
   }
 })
+
+test('Active handoffs are bounded, independent of arrival order and tied to a delivered turn', async t=>{
+  for (const late of [true,false]) {
+    const {room,post}=await withSql(t)
+    const seal={bytes:300,crc:7}
+    room.invoke=async (_,args,emit)=>{
+      emit({part:0,ms:2040,audio:'abcd',growing:true,seal})
+      return {part:1,ms:4900,audio:'abcd',growing:true,seal}
+    }
+    const job=await post('turn',{audio:'input',stream:true,continuous:true,growing:true,early:true,multi:true,smooth:true})
+    await room.job.pending
+    const rec={...job,totalMs:20000,startMs:0,rx:{batches:10,linkWaitMs:20,maxTransferMs:500,content:'private'}}
+    const playback={files:2,switches:1,joined:0,partial:0,maxGapMs:2483,maxWaitMs:2383,maxSwitchMs:100,
+      text:'private',edges:[[2040,4900,2383,100,0]]}
+    const sample={...job,playback}
+    assert.ok((await post('timing',sample)).error)
+    await post('result',{...job,part:0})
+    await post('result',{...job,part:1})
+    assert.ok((await post('timing',{...sample,id:'wrong'})).error)
+    for (const edges of [[],[[1,2,-1,0,0]],[[1,2,3,4,'private']],Array(7).fill([1,2,3,4,0])]) {
+      assert.equal((await post('timing',{...job,playback:{...playback,edges}})).ok,false)
+    }
+    for (const m of late?[rec,sample]:[sample,rec]) {
+      assert.ok((await post('timing',m)).ok)
+      assert.ok((await post('timing',m)).error)
+    }
+    const row=(await post('admin/metrics',{})).turns[0]
+    assert.equal(row.headMs,2040)
+    assert.equal(row.secondMs,4900)
+    assert.ok(row.secondReadyMs>=row.headReadyMs)
+    assert.equal(row.rx.maxTransferMs,500)
+    assert.equal(row.playback.maxGapMs,2483)
+    assert.deepEqual(row.playback.edges,playback.edges)
+    assert.ok(!JSON.stringify(row).includes('private'))
+  }
+})

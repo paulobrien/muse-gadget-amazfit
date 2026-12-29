@@ -5,8 +5,8 @@
     "appName": "Muse",
     "appType": "app",
     "version": {
-      "name": "0.7.4",
-      "code": 74
+      "name": "0.7.5",
+      "code": 75
     },
     "icon": "icon.png",
     "vender": "Paul O'Brien",
@@ -29,8 +29,8 @@
       "module": {
         "page": {
           "pages": [
-            "page/setup",
-            "page/index"
+            "page/index",
+            "page/setup"
           ]
         },
         "app-service": {

@@ -111,6 +111,7 @@ export class Room extends DurableObject {
       const history=this.metrics()
       const report=history.list()
       report.progressVersion=1
+      report.playbackVersion=1
       await history.schedule()
       return send(report)
     }
@@ -287,13 +288,20 @@ export class Room extends DurableObject {
       return send({ok:status.ok===true})
     }
     if (path === '/timing') {
-      // The current phone can only complete its own most recently delivered
-      // result once. The association lives in memory and never enters SQL.
+      // Independent one-shot slots allow a late player transition or
+      // reordered reports. Both require the same live delivery receipt.
       const receipt=this.receipt
       if (!current || allowed!==fingerprint || !receipt || receipt.user!==fingerprint ||
           receipt.job!==body.id || receipt.until<=Date.now()) return reject()
-      const ok=this.metrics().attach(receipt.seq,body,receipt.servedMs)
-      if (ok) this.receipt=null
+      const playing=body.playback!=null
+      if (playing ? !receipt.smooth || receipt.played : receipt.reported) return reject()
+      const ok=playing ? this.metrics().playback(receipt.seq,body.playback)
+        : this.metrics().attach(receipt.seq,body,receipt.servedMs)
+      if (ok) {
+        if (playing) receipt.played=true
+        else receipt.reported=true
+        if (receipt.reported && (!receipt.smooth || receipt.played)) this.receipt=null
+      }
       return send({ok})
     }
     if (path === '/avatar-event') {
@@ -459,7 +467,7 @@ export class Room extends DurableObject {
       this.job = null
       clearTimeout(job.expiry)
       if (job.seq && (job.result.audio || job.result.finished)) {
-        this.receipt={user:fingerprint,job:job.id,seq:job.seq,until:Date.now()+180000,
+        this.receipt={user:fingerprint,job:job.id,seq:job.seq,smooth:job.smooth,until:Date.now()+180000,
           servedMs:Date.now()-job.startedAt}
       }
       return send(job.result)
@@ -892,6 +900,17 @@ export class Room extends DurableObject {
         encoded+=part.audio.length
         if (!job.continuous && (count>=9 || ms>16000 || encoded>131104)) throw Error('Invalid voice clip')
       }
+      const noteSeal=(part,at)=>{
+        const p=job.progress
+        if (!part.seal) return
+        if (p.headMs==null) {
+          p.headMs=ms
+          p.headReadyMs=at
+        } else if (p.secondMs==null) {
+          p.secondMs=ms-p.headMs
+          p.secondReadyMs=at
+        }
+      }
       const onClip=part=>{
         check(part)
         if (job!==this.job || job.expires<=Date.now()) throw Error('Cancelled')
@@ -907,10 +926,7 @@ export class Room extends DurableObject {
         }
         p.publishedMs=ms
         p.publishedParts=count
-        if (part.seal && p.headMs==null) {
-          p.headMs=ms
-          p.headReadyMs=p.lastClipMs
-        }
+        noteSeal(part,p.lastClipMs)
         job.wake()
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
@@ -924,6 +940,7 @@ export class Room extends DurableObject {
       } else if ((count || result.growing) && !result.error) {
         check(result)
         if (job.multi && !result.seal) throw Error('Missing seal')
+        if (job.stream) noteSeal(result,Date.now()-job.startedAt)
       }
       this.last = {stage:result.stage,reason:result.reason,status:result.error || 'reply',
         timings:result.timings,firstClipMs,relayMs:Date.now()-job.startedAt}

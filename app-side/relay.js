@@ -97,7 +97,7 @@ function take(f) {
 
 function saveReceipt(f) {
   const stats=f.lean && f.original && Number.isFinite(f.recordKbps) ? {recordKbps:f.recordKbps,questionBytes:f.original,uploadBytes:f.size} : {}
-  receipt={id:f.id,job:f.job,stats,until:Date.now()+180000}
+  receipt={id:f.id,job:f.job,stats,smooth:f.smooth,until:Date.now()+180000}
 }
 
 // Best-effort telemetry is separate from the audio and image payloads.
@@ -466,10 +466,29 @@ export async function relay(msg) {
   if (msg.op==='timing') {
     const current=receipt
     if (!current || current.id!==msg.id || current.until<=Date.now() || !key) return {}
-    receipt=null
-    // Only timing, bitrate and byte counts cross this route. Playback never waits for the POST.
+    // A late clip can start after the download report. Each message has
+    // its own one-shot slot, and the original receipt expiry never moves.
+    const numeric=(data,names)=>{
+      const out={}
+      for (const name of names) if (Number.isFinite(data[name])) out[name]=data[name]
+      return out
+    }
+    if (msg.playback) {
+      if (!current.smooth || current.played) return {}
+      current.played=true
+      const playback=numeric(msg.playback,['files','joined','switches','reserveMs','maxGapMs','maxWaitMs',
+        'maxSwitchMs','totalWaitMs','totalSwitchMs','partial'])
+      const rows=msg.playback.edges
+      playback.edges=Array.isArray(rows) ? rows.slice(0,6).filter(r=>Array.isArray(r) && r.length===5 && r.every(Number.isInteger)) : []
+      post('/timing',key,{id:current.job,playback}).catch(()=>{})
+      return {}
+    }
+    if (current.reported) return {}
+    current.reported=true
     const {totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}=msg
-    post('/timing',key,{id:current.job,...current.stats,totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down}).catch(()=>{})
+    const rx=current.smooth && msg.rx ? numeric(msg.rx,['linkMs','linkWaitMs','batches','phoneWaitMs',
+      'maxPhoneWaitMs','maxTransferMs','firstVerifiedMs','secondVerifiedMs']) : undefined
+    post('/timing',key,{id:current.job,...current.stats,totalMs,startMs,audibleMs,uploadMs,firstDataMs,up,down,rx}).catch(()=>{})
     return {}
   }
   if (msg.op === 'avatar' || msg.op === 'avatarStatus') {

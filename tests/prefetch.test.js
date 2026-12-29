@@ -9,7 +9,8 @@ import {startVoice,VOICE_FILE,checksum,partFile} from '../lib/voice.js'
 // Run the real phone and watch transfer code on the same simulated clock.
 // Use the binary adapter when both ends support it and exercise the legacy path too.
 async function simulate({activeVoice=false,profile=null,response=false,finished=false,statusDelay=0,early=false,binary=true,framed=false,preflightAge=null,durations=[2100,2400,2150,950],latency=700,packet=550,cancel=false,waiting=false}={}) {
-  const downloaded=[],opened=[]
+  const downloaded=[],opened=[],reports=[]
+  let reportId, rx
   let hint
   let statusChecks=0, turns=0, packedUp=false, packedDown=false
   function audio(ms,seed) {
@@ -54,6 +55,7 @@ async function simulate({activeVoice=false,profile=null,response=false,finished=
         turns++
         return {body:{id:'fixture'}}
       }
+      if (url.endsWith('/timing')) {reports.push(JSON.parse(body)); return {body:{ok:true}}}
       const {part,cancel:abort}=JSON.parse(body)
       if (abort) { cancelled=true; return {body:{cancelled:true}} }
       fetched.push(part)
@@ -139,7 +141,7 @@ async function simulate({activeVoice=false,profile=null,response=false,finished=
   stop=startVoice(io,question.length,()=>{},(message,clip)=>{
     complete=true
     error=message
-    if (clip) ready(clip)
+    if (clip) {ready(clip); reportId=clip.turn; rx=clip.rx}
   },early ? clip=>opened.push({...clip,at:now}) : null)
   for(let i=0;i<2000;i++) {
     await new Promise(resolve=>setImmediate(resolve))
@@ -168,7 +170,19 @@ async function simulate({activeVoice=false,profile=null,response=false,finished=
       assert.equal(files.get(partFile(0)),durations.slice(3).reduce((a,b)=>a+audio(b,1).length,0))
     } else assert.equal(files.get(VOICE_FILE),durations.reduce((a,b)=>a+audio(b,1).length,0))
   }
-  return {opened,packedUp,packedDown,statusChecks,packets,payload,starts,saved,fetched,playback,cancelled}
+  if (activeVoice && !cancel) {
+    assert.ok(rx.batches)
+    const msg={op:'timing',id:reportId,totalMs:now,rx:{...rx,private:'secret'}}
+    const extra={op:'timing',id:reportId,playback:{files:2,joined:0,switches:1,partial:0,
+      edges:[[1920,2400,1100,100,0]],data:'secret'}}
+    for (const request of [{...extra,id:reportId+1},msg,msg,extra,extra]) await mod.namespace.relay(request)
+    assert.equal(reports.length,2)
+    assert.equal(reports[0].id,'fixture')
+    assert.equal(reports[0].rx.batches,rx.batches)
+    assert.deepEqual(reports[1].playback.edges,extra.playback.edges)
+    assert.ok(!JSON.stringify(reports).includes('secret'))
+  }
+  return {rx,opened,packedUp,packedDown,statusChecks,packets,payload,starts,saved,fetched,playback,cancelled}
 }
 
 test('phone still prefetches the next batch while the watch waits for the complete file',async()=>{
@@ -317,6 +331,9 @@ test('Active overlaps a prepared upload and adapts the first verified quiet join
   const baseline=await simulate(options)
   const fast=await simulate({...options,activeVoice:true})
   assert.equal(fast.opened[0].ms,1920)
+  assert.equal(fast.rx.maxTransferMs,120)
+  assert.ok(fast.rx.maxPhoneWaitMs>0)
+  assert.ok(fast.rx.secondVerifiedMs>fast.rx.firstVerifiedMs)
   assert.equal(fast.opened[0].at,fast.saved[3])
   assert.equal(baseline.opened[0].at,baseline.saved[4])
   assert.ok(fast.opened[0].at<baseline.opened[0].at)

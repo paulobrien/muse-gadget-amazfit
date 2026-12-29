@@ -3,7 +3,6 @@ param([switch]$Personal,[switch]$BipMax)
 if ($Personal -and $BipMax) {throw 'No personal builds for Bip Max'}
 $expectedId=1074936
 $label='Muse'
-$pages='page/setup,page/index'
 $suffix = if ($BipMax) {'-bip'} elseif ($Personal) {'-personal'} else {''}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -46,6 +45,7 @@ try {
     $rect=$target.platforms.deviceSource -contains 11206915
     $width=if ($rect) {432} else {466}
     $devices=if ($rect) {'11206915'} else {'10944768,10944769,10944771,10948867'}
+    $pages=if ($rect) {'page/setup,page/index'} else {'page/index,page/setup'}
     $entry=if ($rect) {'bip'} else {'index'}
     $model=if ($rect) {'bip'} else {'active'}
     Confirm-ZeppTargets $target

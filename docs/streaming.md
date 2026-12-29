@@ -1,5 +1,36 @@
 # Progressive voice on Zepp OS
 
+## 0.7.5 playback diagnostics on Active 3 Premium
+
+Home opens with cached artwork while Zepp checks the saved link. A tap on
+**Speak** during that check shows **Checking link** with **Cancel** for up
+to two seconds. A late result requires another tap. A missing link or
+unconfigured relay opens the existing setup page. A failed network check
+can be retried with **Speak**. This probe never starts the mic or a Muse
+call. The recording preflight still starts only after the recorder starts.
+
+Use the app normally, then run the private [metrics report](relay.md)
+with `--days 3 --recent 30`. Leave the cut and buffering policy unchanged
+for a comparable sample. The relay tracks the first and second file
+lengths and completion times from turn creation. The watch records the
+corresponding verification times from send, the initial link check and
+tap delay when available, and download batch counts. Once audio has
+arrived, the phone wait measures time awaiting results. The remaining
+request time includes Bluetooth, phone and watch scheduling. Neither is
+a radio signal measurement.
+
+Multipart turns allow a second timing receipt when the last player starts.
+It records counts, reserve at first playback, sums and maxima for waits
+and local restarts, plus the first six transitions. Each row contains the
+two playback lengths, time awaiting the verified successor, remaining
+local switch time and a flag for a new Muse response. The two times add
+up to the observed COMPLETE-to-start gap. The speaker may differ. Counts
+include local joins that avoided a restart. Replay is excluded. A stop
+after delivery can produce a partial sample. Closing the app, a lost phone
+link or a receipt older than three minutes can leave a report incomplete.
+The same authenticated, 30-day or 500-turn limits apply. No recording,
+transcript, file name or pairing detail is saved in this history.
+
 ## 0.7.4 single-player trial on Active 3 Premium
 
 Use the Active preview with the Active relay on engine 37. Both the first

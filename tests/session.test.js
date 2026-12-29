@@ -69,7 +69,7 @@ test('Chat defaults off, preserves either choice and flags unavailable storage',
   app.close()
 })
 
-function rig(activeVoice=false) {
+function rig(activeVoice=false,options={}) {
   let ms = 0, interval = null
   const d = {
     activeVoice,
@@ -97,6 +97,7 @@ function rig(activeVoice=false) {
       assert.equal(d.state.phase, 'ready')
     }
   }
+  Object.assign(d,options)
   d.app = createSession(d, state => { d.state = state })
   d.app.open()
   return d
@@ -858,8 +859,10 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
   const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
   const {PLAY_FILE,NEXT_FILE}=await import('../lib/session.js')
-  for (const mode of ['long','short','response','late','storage','prepare','reject','corrupt','close','stop']) {
+  for (const mode of ['long','short','response','late','starved','storage','prepare','reject','corrupt','close','stop']) {
     const d=rig(true), files=new Map(), player=device()
+    const reports=[]
+    d.reportTiming=r=>reports.push(r)
     let resume, creates=0
     d.ready()
     d.player=()=>{ creates++; return player }
@@ -901,8 +904,32 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
       start(PLAY_FILE)
       assert.deepEqual(Buffer.from(files.get(PLAY_FILE)),raw[1].subarray(45))
     }
+    if (mode==='starved') {
+      player.emit('COMPLETE')
+      start(PLAY_FILE)
+      player.emit('COMPLETE')
+      assert.equal(d.state.stage,'Buffering')
+      d.advance(2400)
+    }
     resume()
     await flush()
+    if (mode==='starved') {
+      assert.equal(reports.length,1)
+      assert.equal(reports[0].rx.batches,3)
+      d.advance(100)
+      start(PLAY_FILE)
+      assert.equal(reports.length,2)
+      const sample=reports[1].playback
+      assert.equal(sample.maxGapMs,2500)
+      assert.equal(sample.totalWaitMs,2400)
+      assert.equal(sample.totalSwitchMs,100)
+      assert.equal(sample.switches,2)
+      assert.deepEqual(sample.edges[1],[2100,2100,2400,100,0])
+      player.emit('COMPLETE')
+      d.app.close()
+      assert.equal(reports.length,2)
+      continue
+    }
     if (mode==='corrupt') {
       assert.equal(d.state.error,'Reply damaged')
       d.app.close()
@@ -953,7 +980,49 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
       player.emit('COMPLETE')
       assert.equal(d.state.phase,'ready')
       assert.equal(d.state.timing.player,'Joined 2')
+      assert.equal(reports.length,2)
+      assert.equal(reports[1].playback.totalWaitMs,0)
+      assert.equal(reports[1].playback.joined,mode==='late'?0:1)
+      assert.equal(reports[1].playback.totalSwitchMs,100)
       assert.equal(creates,1)
+    }
+    d.app.close()
+  }
+})
+
+test('Active opens Home silently and never records on a late, cancelled or failed link check',async()=>{
+  for (const mode of ['idle','quick','cancel','late','close','offline','setup','manual']) {
+    let resolve, probes=0, setup=0
+    const d=rig(true,{
+      checkLink(){probes++;return new Promise(f=>{resolve=f})},
+      showSetup(){setup++}
+    })
+    assert.equal(d.state.phase,'idle')
+    assert.equal(d.lit,false)
+    if (mode==='manual') d.app.muse()
+    else if (mode!=='idle') {
+      d.app.main()
+      assert.equal(d.state.phase,'linking')
+      d.advance(300)
+      if (mode==='cancel') d.app.main()
+      if (mode==='late') d.advance(1800)
+      if (mode==='close') d.app.close()
+    }
+    assert.equal(d.rec,undefined)
+    resolve({step:mode==='offline'?undefined:mode==='setup'?'computer':'ready'})
+    await flush()
+    assert.equal(probes,1)
+    assert.equal(setup,mode==='manual'||mode==='setup'?1:0)
+    assert.equal(d.rec?.starts||0,mode==='quick'?1:0)
+    if (mode==='late'||mode==='idle'||mode==='offline') {
+      assert.equal(d.state.phase,'idle')
+      d.app.main()
+      if (mode==='offline') {
+        assert.equal(probes,2)
+        resolve({step:'ready'})
+        await flush()
+      }
+      assert.equal(d.rec.starts,1)
     }
     d.app.close()
   }

@@ -17,6 +17,17 @@ class MetricsTest(unittest.TestCase):
         self.assertRegex(result, r'flow\s+multi\s+1\s+.*1\.600\(1\)')
         self.assertRegex(result, r'other\s+unknown\s+1\s+0\.500\(1\)\s+2\.000\(1\)\s+-\s+-')
 
+    def test_handoffs(self):
+        turn = dict(minute=100, outcome='reply', rx=dict(linkMs=403, maxTransferMs=650),
+                    playback=dict(partial=0, switches=1, maxGapMs=2483, maxSwitchMs=100,
+                                  maxWaitMs=2383, edges=[[2040, 4900, 2383, 100, 0]]))
+        short = dict(turn, playback=dict(partial=1, switches=1, maxGapMs=9000))
+        report = dict(limit=500, turns=[turn, short])
+        shown = summary(report, now=6000)
+        self.assertRegex(shown, r'Largest watch gap\s+1\s+2.48')
+        self.assertRegex(shown, r'2040\s+4900\s+2383\s+100\s+0')
+        self.assertNotIn('Watch handoffs', summary(report, now=6000, recent=0))
+
     def test_recording_rate_and_packing(self):
         t = dict(minute=100, outcome='reply', recordKbps=13.6, replyKbps=10,
                  questionBytes=16500, uploadBytes=15450)

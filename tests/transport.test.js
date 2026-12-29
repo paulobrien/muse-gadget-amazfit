@@ -261,6 +261,7 @@ test('Zepp page and side service exchange a recording and a distinct Muse respon
       },
       rmSync: ({path}) => files.delete(path) ? 0 : 1
     },
+    '@zos/router':{replace:()=>assert.fail('unexpected setup')},
     '@zos/device':{getDeviceInfo:()=>({width:466})},
     '@zos/ui': {
       getImageInfo:src=>{

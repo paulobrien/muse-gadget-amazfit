@@ -5,6 +5,7 @@ import { openSync, readSync, writeSync, closeSync, O_RDONLY, O_WRONLY, O_APPEND,
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
 import { createSession, FILE, PLAY_FILE, NEXT_FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
+import { replace } from '@zos/router'
 import { BasePage } from '@zeppos/zml/base-page'
 import { buildView, activeVoice } from '../lib/view'
 
@@ -92,6 +93,8 @@ Page(BasePage({
       opus: codec.OPUS, activeVoice,
       size, erase, eraseReply, awake, readChat, saveChat,
       request: (data, options) => this.request(data, options),
+      checkLink: activeVoice ? () => this.request({op:'setup',begin:false},{timeout:8000}) : null,
+      showSetup: () => replace({url:'page/setup'}),
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight',flow:1},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
