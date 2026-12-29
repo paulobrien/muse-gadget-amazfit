@@ -1,5 +1,30 @@
 # Progressive voice on Zepp OS
 
+## 0.7.3 playback diagnostics on Active 3 Premium
+
+With Chat off, ask Muse to count slowly to ten. Check the result after the
+last word, then tap Replay. Replay tries to prepare the next verified local
+file again, even after an earlier failure. It makes no new Muse request.
+Listen for gaps, repeats and missing numbers. Compare the two results.
+
+| Watch result | Meaning |
+| --- | --- |
+| Dual | The next file started on the prepared second player. |
+| File wait | The current clip finished before a successor was queued. |
+| One file | No join was needed. Try a longer answer. |
+| Create failed / Same player | Zepp could not supply a separate player. |
+| Bind failed / Source failed / File failed | Event setup, local source selection or file inspection failed. |
+| Prepare failed / Prepare late | The second player rejected preparation or missed the end of the current clip. |
+| Start failed / Start timeout | The prepared player rejected playback or gave no start confirmation within four seconds. |
+| Single player | An earlier failure disabled speculation for live playback. Tap Replay to run a new test. |
+
+The milliseconds measure the interval from one player's COMPLETE event to
+the next confirmed start, including any wait for data or fallback. The watch
+cannot measure the acoustic gap. The first failed join stays visible through
+the rest of that playback. Otherwise the result describes the last join.
+These diagnostics stay on the watch. The existing transfer metrics, relay
+and Bip Max preview are unchanged.
+
 ## 0.7.2 trial on Active 3 Premium
 
 Install the Active preview, leave Chat off and ask Muse to count slowly from one to ten. Listen for the first word, any missing or repeated numbers at the join and the last word. Then tap Replay. A second test with continuous speech helps assess cuts outside a natural pause. Use Stop to interrupt if necessary.

@@ -857,14 +857,20 @@ test('recording probe needs timely complete packets matching the closed file',()
 test('Active playback alternates verified files or falls back without dropping a part',async()=>{
   const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
-  for (const mode of ['dual','one','alias','late','prepare','start','reject','timeout','close','stop','corrupt']) {
+  for (const mode of ['dual','one','alias','late','prepare','source','start','reject','timeout','close','stop','corrupt','wait']) {
     const d=rig(true), files=new Map(), players=[]
-    let resume
+    let resume, replaying=false
     d.ready()
     d.player=()=>{
+      if (replaying) {
+        const p=device()
+        players.push(p)
+        return p
+      }
       if(players.length===1 && mode==='one') throw Error('No second decoder')
       if(players.length===1 && mode==='alias') return players[0]
       const p=device()
+      if (players.length===1 && mode==='source') p.setSource=()=>false
       players.push(p)
       return p
     }
@@ -894,6 +900,10 @@ test('Active playback alternates verified files or falls back without dropping a
     first.emit('PREPARE',true)
     assert.equal(d.state.phase,'playing')
     assert.equal(players.length,1)
+    if (mode==='wait') {
+      first.emit('COMPLETE')
+      d.advance(500)
+    }
     resume()
     await flush()
     const second=players[1]
@@ -904,7 +914,7 @@ test('Active playback alternates verified files or falls back without dropping a
       continue
     }
     if(second){
-      assert.equal(second.input.file,'data://'+partFile(0))
+      if (mode!=='source') assert.equal(second.input.file,'data://'+partFile(0))
       assert.equal(second.starts,0)
       if(mode!=='late') second.emit('PREPARE',mode!=='prepare')
       if(mode==='start') second.start=()=>false
@@ -921,18 +931,36 @@ test('Active playback alternates verified files or falls back without dropping a
       assert.ok(second.stops && first.stops)
       continue
     }
-    assert.equal(first.input.file,'data://'+VOICE_FILE)
-    first.emit('COMPLETE')
+    if (mode!=='wait') {
+      assert.equal(first.input.file,'data://'+VOICE_FILE)
+      first.emit('COMPLETE')
+    }
     if(mode==='timeout') d.advance(4000)
     const dual=mode==='dual', current=dual ? second : first
     if(!dual){
       if(second) second.emit('PREPARE',true)
       assert.equal(d.state.phase,'loading',mode)
+      d.advance(100)
       first.emit('PREPARE',true)
     }
     assert.equal(d.state.phase,'playing',mode)
     assert.equal(current.input.file,'data://'+partFile(0))
-    assert.equal(d.state.timing.player,dual ? 'Dual 0 ms':'Single player')
+    const labels={dual:'Dual 0 ms',one:'Create failed 100 ms',alias:'Same player 100 ms',
+      late:'Prepare late 100 ms',prepare:'Prepare failed 100 ms',source:'Source failed 100 ms',
+      start:'Start failed 100 ms',reject:'Start failed 100 ms',timeout:'Start timeout 4100 ms',
+      wait:'File wait 600 ms'}
+    assert.equal(d.state.timing.player,labels[mode],mode)
+    if(mode==='wait') {
+      first.emit('COMPLETE')
+      d.advance(100)
+      resume()
+      await flush()
+      first.emit('PREPARE',true)
+      first.emit('COMPLETE')
+      assert.equal(d.state.phase,'ready')
+      d.app.close()
+      continue
+    }
     resume()
     await flush()
     if(dual){
@@ -946,8 +974,28 @@ test('Active playback alternates verified files or falls back without dropping a
     first.emit('COMPLETE')
     assert.equal(d.state.phase,'ready')
     assert.ok(players.length<=2)
+    assert.equal(d.state.timing.player,labels[mode],mode)
+    replaying=true
+    d.request=()=>assert.fail('Replay must use local files')
     d.app.main()
     assert.equal(first.input.file,'data://'+VOICE_FILE)
+    assert.equal(d.state.timing.player,'')
+    first.emit('PREPARE',true)
+    const standby=players.at(-1)
+    assert.notEqual(standby,first)
+    assert.equal(standby.input.file,'data://'+partFile(0))
+    standby.emit('PREPARE',true)
+    standby.silent=true
+    first.emit('COMPLETE')
+    d.advance(200)
+    standby.emit('PLAY',true)
+    assert.equal(d.state.timing.player,'Dual 200 ms',mode)
+    assert.equal(first.input.file,'data://'+partFile(1))
+    first.emit('PREPARE',true)
+    standby.emit('COMPLETE')
+    first.emit('COMPLETE')
+    assert.equal(d.state.phase,'ready')
+    assert.equal(d.state.timing.player,'Dual 0 ms')
     d.app.close()
   }
 })
