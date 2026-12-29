@@ -1,5 +1,15 @@
 # Progressive voice on Zepp OS
 
+## 0.7.2 trial on Active 3 Premium
+
+Install the Active preview, leave Chat off and ask Muse to count slowly from one to ten. Listen for the first word, any missing or repeated numbers at the join and the last word. Then tap Replay. A second test with continuous speech helps assess cuts outside a natural pause. Use Stop to interrupt if necessary.
+
+- **Dual 35 ms** (example) means the next verified file was prepared on a separate player before the current one finished. The number measures the last COMPLETE to PLAY or progress confirmation interval on the watch. It does not measure the acoustic gap. A replay can use both players even when the original transfer was too slow to prepare ahead.
+- **Single player** indicates a failed or late second-player attempt. The watch stays on the sequential path until the app reopens. **Single handoff** means a switch without a prepared successor. **One file** means the reply never needed a switch. Chat and follow-up prompts take precedence on the results screen.
+- The watch never intentionally plays both files simultaneously or opens an unverified growing file. The second player can only help when the next file is ready before the first one ends. Physical decoder independence remains a hardware test.
+
+Engine 36 honours the opt-in quickHead flag for progressive replies from this preview. Starting at 1.8 seconds of audio, an opening file can close in a 160 ms pause. If speech continues, the engine looks for the lowest-energy 20 ms boundary between 3.28 and 4 seconds after gathering 4.4 seconds. A forced cut can occur inside a word. All PCM samples are retained in order, and each file has an independent Opus encoder, length and CRC. Subsequent files keep the existing 320 ms pause rule. Muse response boundaries still take priority. Short replies may arrive as one file. The four seconds refer to the length of the first audio file, not the wait after Stop. Look at headMs, headReadyMs, firstDataMs, audibleMs and totalMs in the private timing history. The player indicator stays local.
+
 ## 0.7.1 trial on Active 3 Premium
 
 The Active device sources opt in to two changes. The Bip Max continues to use the previous policy. See the [baseline study](native-voice-study.md) for the control protocol and simulated trade-offs.

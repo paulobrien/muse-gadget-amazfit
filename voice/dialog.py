@@ -91,7 +91,10 @@ class Conversation:
             self.state = 'responding'
         self.suppressed = False
         self.last_write = time.monotonic()
-        self.reply = self.api.Reply(stack.enter_context(self.api.response_files(self.active.send,10,self.active.metrics.get('flow') is True)))
+        files = self.api.response_files(self.active.send, 10,
+                                        self.active.metrics.get('flow') is True,
+                                        self.active.metrics.get('quickHead') is True)
+        self.reply = self.api.Reply(stack.enter_context(files))
         self.reply.call = call
         self.reply.dialog = True
         call.sent = 0

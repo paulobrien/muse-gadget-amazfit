@@ -41,6 +41,7 @@ async function simulate({activeVoice=false,profile=null,response=false,finished=
         statusChecks++; if(statusDelay && statusChecks===1) await delay(statusDelay); return {body:{ready:true}} }
       if (url.endsWith('/turn')) {
         if (activeVoice) {
+          assert.equal(JSON.parse(body).quickHead,true)
           assert.equal(typeof hint,'number')
           assert.equal(JSON.parse(body).upload,hint)
         } else assert.equal(JSON.parse(body).upload,undefined)

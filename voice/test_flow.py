@@ -56,6 +56,31 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum('seal' in p for p in parts),3)
         self.assertEqual(parts[0]['ms'],800)
 
+    def test_quick_first_file_only(self):
+        tone = b'\x40\x20'*24
+        for source, expected in [
+            (tone*3000, [3000]),
+            (tone*10000, [4000,6000]),
+            (tone*3600 + bytes(40*48) + tone*6360, [3620,6380]),
+            (tone*2000 + bytes(160*48) + tone*4000 + bytes(160*48) + tone*3680, [2080,7920]),
+            (tone*2320 + bytes(160*48) + tone*3520, [2400,3600]),
+            (tone*4000 + bytes(200*48) + tone*5800, [4000,6000]),
+            (tone*4400, [4000,400]),
+        ]:
+            for step in (40,180,990,20000):
+                parts=[]
+                pending=bytearray()
+                with server.response_files(parts.append,10,True,True) as f:
+                    for i in range(0,len(source),step*48):
+                        pending.extend(source[i:i+step*48])
+                        f.push(pending)
+                    parts.append(f.take(pending,len(pending)))
+                self.assertEqual(verify(self,parts,source),expected)
+        parts=[]
+        parts.append(server.turn(dict(streamTest=True,early=True,multi=True,flow=1,
+                                      quickHead=True,replyKbps=10),parts.append))
+        self.assertEqual(verify(self,parts,tone*10000),[4000,6000])
+
     def test_natural_breaks(self):
         for gap in (0,280,400):
             source=(TONE*50+bytes(gap*48)+TONE*80+bytes(gap*48)+TONE*100)

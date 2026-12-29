@@ -69,9 +69,10 @@ test('Chat defaults off, preserves either choice and flags unavailable storage',
   app.close()
 })
 
-function rig() {
+function rig(activeVoice=false) {
   let ms = 0, interval = null
   const d = {
+    activeVoice,
     recorder: () => (d.rec = device()),
     player: () => (d.play = device()),
     opus: 23, file: 45,
@@ -851,4 +852,102 @@ test('recording probe needs timely complete packets matching the closed file',()
   assert.equal(stalled.result(4000),'Mic buffered')
   data[9]^=1
   assert.equal(a.result(4000),'Mic changed')
+})
+
+test('Active playback alternates verified files or falls back without dropping a part',async()=>{
+  const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
+  const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
+  for (const mode of ['dual','one','alias','late','prepare','start','reject','timeout','close','stop','corrupt']) {
+    const d=rig(true), files=new Map(), players=[]
+    let resume
+    d.ready()
+    d.player=()=>{
+      if(players.length===1 && mode==='one') throw Error('No second decoder')
+      if(players.length===1 && mode==='alias') return players[0]
+      const p=device()
+      players.push(p)
+      return p
+    }
+    d.read=()=>new ArrayBuffer(d.file)
+    d.writeVoice=data=>files.set(VOICE_FILE,data.byteLength)
+    d.writePart=(name,data)=>files.set(name,data.byteLength)
+    d.appendVoice=()=>assert.fail('one verified batch per file')
+    d.eraseReply=()=>files.clear()
+    d.size=path=>path ? files.get(path) : d.file
+    d.request=async data=>{
+      if(data.op==='start'){
+        assert.equal(data.quickHead,1)
+        return {ready:true,early:true,multi:true,binary:1}
+      }
+      if(data.op==='cancel') return {}
+      const m=phoneRequest(data)
+      if(m.op==='put') return phoneResponse(m,m.at ? {waiting:true} : {next:m.chunk.length})
+      const part=m.part, raw=Buffer.alloc(30,part+1)
+      if(part) await new Promise(resolve=>{resume=resolve})
+      const crc=mode==='corrupt' && part===1 ? 1 : checksum(0,raw)
+      return phoneResponse(m,{at:0,part,ms:2200,more:part!==2,growing:true,
+        rawSize:raw.length,chunk:raw.toString('base64'),seal:{bytes:raw.length,crc,response:part!==2}})
+    }
+    d.app.muse()
+    await flush()
+    const first=players[0]
+    first.emit('PREPARE',true)
+    assert.equal(d.state.phase,'playing')
+    assert.equal(players.length,1)
+    resume()
+    await flush()
+    const second=players[1]
+    if(mode==='corrupt'){
+      assert.equal(second,undefined)
+      assert.equal(d.state.error,'Reply damaged')
+      d.app.close()
+      continue
+    }
+    if(second){
+      assert.equal(second.input.file,'data://'+partFile(0))
+      assert.equal(second.starts,0)
+      if(mode!=='late') second.emit('PREPARE',mode!=='prepare')
+      if(mode==='start') second.start=()=>false
+      if(mode==='reject') second.start=()=>second.emit('PLAY',false)
+      if(mode==='timeout') second.silent=true
+      assert.equal(second.starts,0)
+    }
+    if(mode==='close'||mode==='stop'){
+      if(mode==='close') d.app.close()
+      else d.app.main()
+      second.emit('PREPARE',true)
+      first.emit('COMPLETE')
+      assert.equal(second.starts,0)
+      assert.ok(second.stops && first.stops)
+      continue
+    }
+    assert.equal(first.input.file,'data://'+VOICE_FILE)
+    first.emit('COMPLETE')
+    if(mode==='timeout') d.advance(4000)
+    const dual=mode==='dual', current=dual ? second : first
+    if(!dual){
+      if(second) second.emit('PREPARE',true)
+      assert.equal(d.state.phase,'loading',mode)
+      first.emit('PREPARE',true)
+    }
+    assert.equal(d.state.phase,'playing',mode)
+    assert.equal(current.input.file,'data://'+partFile(0))
+    assert.equal(d.state.timing.player,dual ? 'Dual 0 ms':'Single player')
+    resume()
+    await flush()
+    if(dual){
+      assert.equal(first.starts,1)
+      first.emit('PREPARE',true)
+    }
+    current.emit('COMPLETE')
+    if(!dual) first.emit('PREPARE',true)
+    assert.equal(first.input.file,'data://'+partFile(1))
+    assert.equal(d.state.phase,'playing')
+    first.emit('COMPLETE')
+    assert.equal(d.state.phase,'ready')
+    assert.ok(players.length<=2)
+    d.app.main()
+    assert.equal(first.input.file,'data://'+VOICE_FILE)
+    d.app.close()
+  }
 })
