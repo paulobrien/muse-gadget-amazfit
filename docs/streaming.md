@@ -1,5 +1,35 @@
 # Progressive voice on Zepp OS
 
+## 0.7.4 single-player trial on Active 3 Premium
+
+Use the Active preview with the Active relay on engine 37. Both the first
+play and Replay in 0.7.3 returned **Create failed** on our test device.
+The new build reuses one player. Leave Chat off, ask Muse to count slowly
+to ten and check the last word on both playback and Replay. Try a longer
+answer with pauses next. **Joined 2** means the app avoided two player
+restarts. The time in milliseconds is the most recent COMPLETE to confirmed
+start interval, including any wait for the next file. It does not measure
+the audible gap. These indicators stay on the watch.
+
+The watch requests smooth mode through the phone. Earlier clients keep their
+previous file boundaries. A quiet opening can close from 1.8 s. Continuous
+speech keeps the existing low-energy cut at up to 4 s. After a short opener
+the next file can close at a 200 ms pause. Later files look for 320 ms gaps,
+with the minimum length increasing to 6 s. Separate Muse responses can
+still close immediately.
+
+At eligible pauses the engine marks a packet boundary and continues the same
+Opus encoder. The watch checks the original sizes and CRCs and can join up to
+24 KiB at a time. Neither a forced cut nor a response boundary permits a
+splice. The watch prepares a temporary file while the current one plays if
+at least 300 ms remain. Two temporary paths keep the playing file immutable.
+Replay uses the originals and often has more opportunities to join.
+
+A real restart can replace 40 or 100 ms of confirmed quiet at the start of
+the next clip, retaining at least 80 ms before speech. Joined interior
+boundaries retain all packets. The originals remain available if temporary
+storage, readback or preparation fails. No audio is uploaded on Replay.
+
 ## 0.7.3 playback diagnostics on Active 3 Premium
 
 With Chat off, ask Muse to count slowly to ten. Check the result after the

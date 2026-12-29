@@ -93,7 +93,8 @@ class Conversation:
         self.last_write = time.monotonic()
         files = self.api.response_files(self.active.send, 10,
                                         self.active.metrics.get('flow') is True,
-                                        self.active.metrics.get('quickHead') is True)
+                                        self.active.metrics.get('quickHead') is True,
+                                        self.active.metrics.get('smooth') is True)
         self.reply = self.api.Reply(stack.enter_context(files))
         self.reply.call = call
         self.reply.dialog = True

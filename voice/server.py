@@ -156,13 +156,14 @@ class EarlyFile(GrowingFile):
 
 
 @contextmanager
-def response_files(emit, kbps, flow=False, quick=False):
+def response_files(emit, kbps, flow=False, quick=False, smooth=False):
     # Drop each encoder as soon as its file closes. No limit on the number
     # of responses and no native state retained for previous responses.
     with ExitStack() as stack:
         files = (FlowFiles if flow else ResponseFiles)(emit, kbps, stack)
         if flow:
             files.quick = quick
+            files.smooth = quick and smooth
         yield files
 
 
@@ -222,7 +223,19 @@ class ResponseFiles(EarlyFile):
 class FlowFiles(ResponseFiles):
     """Look for word gaps without waiting for the entire answer or restarting
     the player at arbitrary time intervals. Only complete Opus files play."""
-    quick = False
+    quick = smooth = False
+
+    def quiet_cut(self, audio, cut, long_pause):
+        # Seal a complete range of packets without flushing or restarting
+        # the encoder. Concatenating marked neighbours is byte-identical
+        # to encoding one file. Leave 120 or 200 ms of quiet on the right.
+        part = self.take(audio, cut, final=False)
+        part['seal'] = {'bytes': self.length, 'crc': self.crc, 'join': True, 'longPause': long_pause}
+        self.file_ms = self.length = self.crc = 0
+        self.voiced = False
+        self.audible = True  # the next voiced frame is already in the retained audio
+        del audio[:cut]
+        self.emit(part)
 
     def close_at(self, audio, cut):
         part = self.take(audio, cut)
@@ -236,14 +249,28 @@ class FlowFiles(ResponseFiles):
         # The opening needs less reserve than subsequent, longer phrases.
         while len(audio) >= 1200 * 48:
             quiet = 0
-            minimum = 1800 if self.sent_ms == self.file_ms else 2600
-            opening = self.quick and self.sent_ms == self.file_ms
-            half = 4 if opening else 8
+            previous = self.sent_ms - self.file_ms
+            minimum = 1800 if not previous else 2600
+            opening = self.quick and not previous
+            if self.smooth and previous:
+                # Avoid an oversized second clip after a short opener. As
+                # speech accumulates, spread later reopens up to 6 s apart.
+                minimum = min(6000, max(2600, previous - 400))
+            # A short opener buys little time to close the next file.
+            # Take a 200 ms word gap there, then require 320 ms again.
+            half = 4 if opening else (5 if self.smooth and previous < 4000 else 8)
             levels = []
             for i in range(60):
                 energy = pcm_rms(audio[i*960:(i+1)*960])
                 levels.append(energy)
                 if energy >= 300:
+                    if self.smooth and self.voiced and quiet >= 2*half:
+                        long_pause = quiet >= 13
+                        cut = (i-(10 if long_pause else 6))*960
+                        at = self.file_ms + cut//48
+                        if at >= minimum and (not opening or at <= 4000):
+                            self.quiet_cut(audio, cut, long_pause)
+                            break
                     cut = (i-half)*960
                     at = self.file_ms + cut//48
                     if (self.voiced and quiet >= 2*half and at >= minimum
@@ -541,7 +568,8 @@ def register(device, vm, metrics=None):
 
 async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False):
     if growing and continuous and emit and early and multi:
-        with response_files(None, kbps, metrics.get('flow') is True, metrics.get('quickHead') is True) as files:
+        with response_files(None, kbps, metrics.get('flow') is True, metrics.get('quickHead') is True,
+                            metrics.get('smooth') is True) as files:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None, files=files)
     if growing and continuous and emit and early:
         with encoder(kbps) as packets, encoder(kbps) as second:
@@ -856,10 +884,12 @@ def turn(payload, emit=None):
         # Admin transport test. No device identity, network call or user audio.
         if payload.get('early') is True and payload.get('multi') is True:
             if payload.get('flow') == 1:
-                with response_files(emit,kbps,True,payload.get('quickHead') is True) as clips:
+                with response_files(emit,kbps,True,payload.get('quickHead') is True,payload.get('smooth') is True) as clips:
                     tone=b'\x40\x20'*24
                     pcm=bytearray(tone*2000 + bytes(400*48) + tone*3200 + bytes(400*48) + tone*4000)
-                    if payload.get('quickHead') is True:
+                    if clips.smooth:
+                        pcm = bytearray((tone*3000 + bytes(400*48))*3 + tone*3000)
+                    elif payload.get('quickHead') is True:
                         pcm = bytearray(tone*10000)
                     clips.push(pcm)
                     return {**clips.take(pcm,len(pcm)), 'replyKbps':kbps}
@@ -884,7 +914,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':36}
+        return {'version':37}
     if 'previewFrame' in payload:
         try:
             return preview_frame(payload['previewFrame'])
@@ -918,6 +948,8 @@ def turn(payload, emit=None):
         metrics['flow'] = True
         if payload.get('quickHead') is True:
             metrics['quickHead'] = True
+            if payload.get('smooth') is True:
+                metrics['smooth'] = True
     chat_key = payload.get('chatKey')
     if chat_key:
         if not (emit and pcm and payload.get('multi') and len(chat_key)==64):

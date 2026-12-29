@@ -3,7 +3,7 @@ import { create, id, codec } from '@zos/media'
 import { Vibrator, VIBRATOR_SCENE_SHORT_LIGHT } from '@zos/sensor'
 import { openSync, readSync, writeSync, closeSync, O_RDONLY, O_WRONLY, O_APPEND, renameSync, readdirSync, statSync, rmSync, readFileSync, writeFileSync } from '@zos/fs'
 import { setPageBrightTime, resetPageBrightTime, pauseDropWristScreenOff, resetDropWristScreenOff } from '@zos/display'
-import { createSession, FILE } from '../lib/session'
+import { createSession, FILE, PLAY_FILE, NEXT_FILE } from '../lib/session'
 import { RETURN_FILE } from '../lib/bridge'
 import { BasePage } from '@zeppos/zml/base-page'
 import { buildView, activeVoice } from '../lib/view'
@@ -41,6 +41,8 @@ function erase() {
 }
 
 function eraseReply() {
+  const scratch = eraseFile(PLAY_FILE)
+  const next = eraseFile(NEXT_FILE)
   const reply = eraseFile(VOICE_FILE)
   let cleaned=true
   // Sweep only our reply files, including any left over from a closed page.
@@ -55,7 +57,7 @@ function eraseReply() {
     while (size(partFile(count))>0) count++
     for (let i=Math.max(9,count)-1;i>=0;i--) if (!eraseFile(partFile(i))) cleaned=false
   }
-  return reply && cleaned
+  return scratch && next && reply && cleaned
 }
 
 function awake(active) {

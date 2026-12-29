@@ -81,6 +81,89 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                                       quickHead=True,replyKbps=10),parts.append))
         self.assertEqual(verify(self,parts,tone*10000),[4000,6000])
 
+    def test_smooth_packets_and_progressive_cadence(self):
+        import audio as opus
+        import math
+        import struct
+        # A non-constant signal makes missing samples and boundary errors visible.
+        tone = b''.join(struct.pack('<h', int(9000*math.sin(2*math.pi*333*i/24000)))
+                        for i in range(24000*3))
+        source = (tone+bytes(400*48))*5 + tone
+        for step in (40, 180, 990, 30000):
+            pending, parts = bytearray(), []
+            with server.response_files(parts.append,10,True,True,True) as f:
+                for i in range(0,len(source),step*48):
+                    pending.extend(source[i:i+step*48])
+                    f.push(pending)
+                parts.append(f.take(pending,len(pending)))
+            files, raw, durations, ms = [], b'', [], 0
+            for part in parts:
+                ms += part['ms']
+                raw += base64.b64decode(part['audio'])
+                if 'seal' in part:
+                    seal = part['seal']
+                    self.assertEqual((seal['bytes'],seal['crc']),(len(raw),zlib.crc32(raw)))
+                    if part is not parts[-1]:
+                        self.assertTrue(seal['join'] and seal['longPause'])
+                    files.append(raw)
+                    durations.append(ms)
+                    raw, ms = b'', 0
+            self.assertEqual(durations,[3200,3400,6800,6600])
+            with server.encoder(10) as enc:
+                self.assertEqual(b''.join(files),enc(source+bytes(960)))
+            for i, data in enumerate(files):
+                if i:
+                    # Watch compensates 100 ms of quiet only on a physical reopen.
+                    for _ in range(5):
+                        data=data[8+struct.unpack_from('>I',data)[0]:]
+                samples=opus.decode(data)
+                self.assertEqual(len(samples)//48,durations[i]-100*bool(i)+20*(i==len(files)-1))
+                self.assertGreater(server.pcm_rms(samples[500*48:800*48]),1000)
+        probes=[]
+        probes.append(server.turn(dict(streamTest=True,early=True,multi=True,flow=1,
+                            quickHead=True,smooth=True,replyKbps=10),probes.append))
+        self.assertEqual(sum(p.get('seal',{}).get('join',False) for p in probes),2)
+
+    def test_smooth_short_quiet_and_new_response(self):
+        tone=b'\x40\x20'*24
+        for gap in [160,200,240,260,400]:
+            parts=[]
+            src=tone*2000+bytes(gap*48)+tone*2000
+            pending=bytearray(src)
+            with server.response_files(parts.append,10,True,True,True) as f:
+                f.push(pending)
+                f.boundary(pending)
+                self.assertFalse(pending)
+                self.assertTrue(parts[-1]['seal']['response'])
+                self.assertNotIn('join',parts[-1]['seal'])
+                self.assertEqual(f.sent_ms,0)
+                seals=[p['seal'] for p in parts if 'seal' in p]
+                self.assertTrue(seals[0]['join'])
+                self.assertEqual(seals[0]['longPause'],gap>=260)
+                with server.encoder(10) as enc:
+                    self.assertEqual(b''.join(base64.b64decode(p['audio']) for p in parts),
+                                     enc(src+bytes(960)))
+        # The bounded opening for unbroken speech always restarts the encoder.
+        parts=[]
+        with server.response_files(parts.append,10,True,True,True) as f:
+            pending=bytearray(tone*10000)
+            f.push(pending)
+            parts.append(f.take(pending,len(pending)))
+        self.assertEqual(verify(self,parts,tone*10000),[4000,6000])
+        self.assertFalse(any(p.get('seal',{}).get('join') for p in parts))
+
+    def test_only_short_opener_takes_a_short_second_gap(self):
+        tone=b'\x40\x20'*24
+        pending=bytearray((tone*2200 + bytes(200*48)) +
+                          (tone*3000 + bytes(200*48))*2 + tone*4000)
+        parts=[]
+        with server.response_files(parts.append,10,True,True,True) as f:
+            f.push(pending)
+            parts.append(f.take(pending,len(pending)))
+        self.assertEqual(sum('seal' in p for p in parts),3)
+        self.assertEqual(sum(p['ms'] for p in parts),12800)
+        self.assertEqual(sum(p.get('seal',{}).get('join',False) for p in parts),2)
+
     def test_natural_breaks(self):
         for gap in (0,280,400):
             source=(TONE*50+bytes(gap*48)+TONE*80+bytes(gap*48)+TONE*100)
