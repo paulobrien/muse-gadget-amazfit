@@ -1,5 +1,23 @@
 # Progressive voice on Zepp OS
 
+## 0.7.6 local Replay on Active 3 Premium
+
+With engine 38 the watch requests joinHead alongside smooth. A forced
+first cut during continuous speech keeps the encoder open. The relay
+marks it as joinable with noTrim so live playback keeps every packet.
+On the binary link, the high two bits of byte 30 encode separate files
+(00), a short quiet cut (01), an untrimmed cut (10) or a long quiet cut
+(11). Older clients keep the original behaviour. A separate Muse response
+still flushes the encoder and starts a new file.
+
+First playback still starts early. Replay uses the saved originals. For
+compatible runs above 24 KiB, Replay copies in 4 KiB blocks, verifying
+each source and the finished copy before opening it. A failed copy or
+decoder setup falls back to individual clips. Replay sends no timing
+receipt. For a spoken count, compare the initial playback with Replay,
+listen for skipped syllables and check the final word and Joined label.
+Test a lookup separately as it may include multiple responses.
+
 ## 0.7.5 playback diagnostics on Active 3 Premium
 
 Home opens with cached artwork while Zepp checks the saved link. A tap on

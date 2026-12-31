@@ -133,7 +133,7 @@ export class Room extends DurableObject {
           // No call is active. An older PID 1 may ignore SIGTERM during rollout.
           const engine = getContainer(this.env.ENGINE,'watch')
           if (this.job && this.job.expires>Date.now()) return busy()
-          if ((await this.engine({health:true})).version !== 37) {
+          if ((await this.engine({health:true})).version !== 38) {
             await engine.destroy()
             return send({status:'restarting'})
           }
@@ -149,7 +149,7 @@ export class Room extends DurableObject {
               if (part.seal.join) joins++
             }
           }
-          const last=await this.engine({stream:true,streamTest:true,early:true,multi:options.multi===true,...(options.flow===1 ? {flow:1,quickHead:options.quickHead===true,smooth:options.smooth===true} : {}),replyKbps},accept)
+          const last=await this.engine({stream:true,streamTest:true,early:true,multi:options.multi===true,...(options.flow===1 ? {flow:1,quickHead:options.quickHead===true,smooth:options.smooth===true,joinHead:options.joinHead===true} : {}),replyKbps},accept)
           accept(last)
           return send({closedFiles:seals,...(options.smooth ? {joins} : {}),headMs:head,totalMs:ms,replyKbps:last.replyKbps,...(options.multi===true ? {firstBatchMs} : {})})
         }
@@ -494,7 +494,8 @@ export class Room extends DurableObject {
     this.prepared=null
     const job = this.job = {id:random(),user:fingerprint,ticket,lease,chat,previous:body.previous,startedAt:Date.now(),expires:Date.now()+150000,
       stream:body.stream===true, continuous:body.stream===true && body.continuous===true,
-      flow:body.flow===1 && body.multi===true, quickHead:body.quickHead===true, smooth:this.env?.SETUP_PROFILE!=='bip-max' && body.smooth===true, adaptive:body.adaptive===true,
+      flow:body.flow===1 && body.multi===true, quickHead:body.quickHead===true, smooth:this.env?.SETUP_PROFILE!=='bip-max' && body.smooth===true,
+      joinHead:body.joinHead===true, adaptive:body.adaptive===true,
       multi:body.multi===true && body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       early:body.early===true && body.stream===true && body.continuous===true && body.growing===true,
       growing:body.stream===true && body.continuous===true && body.growing===true,
@@ -931,7 +932,7 @@ export class Room extends DurableObject {
         job.changed=new Promise(resolve=>{job.wake=resolve})
       }
       const rate=job.growing && job.adaptive ? {replyKbps} : {}
-      const options={audio,inputSpeed,...(job.flow && job.multi ? {flow:1,ticket:job.ticket,...(job.quickHead ? {quickHead:true,...(job.smooth ? {smooth:true} : {})} : {}),...(job.lease ? {lease:job.lease} : {})} : {}),...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
+      const options={audio,inputSpeed,...(job.flow && job.multi ? {flow:1,ticket:job.ticket,...(job.quickHead ? {quickHead:true,...(job.smooth ? {smooth:true,...(job.joinHead ? {joinHead:true} : {})} : {})} : {}),...(job.lease ? {lease:job.lease} : {})} : {}),...rate,...(job.chat?{chatKey:job.id,previous:job.previous}:{}),stream:job.stream,continuous:job.continuous,growing:job.growing,...(job.early ? {early:true} : {}),...(job.multi ? {multi:true} : {})}
       const result=job.previous ? await this.engine(options,onClip,job)
         : await this.invoke(current,options,job.stream ? onClip : null,job)
       if (result.finished===true) {

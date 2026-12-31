@@ -1319,12 +1319,13 @@ test('recording preflight is phone-bound, single-use and never sends a refresh t
   assert.equal(calls.length,1)
   let sent
   room.invoke=async (_,args)=>{sent=args;return {error:'test'}}
-  await post('turn',{audio:'abcd',flow:1,quickHead:true,smooth:true,multi:true,early:true,stream:true,continuous:true,growing:true})
+  await post('turn',{audio:'abcd',flow:1,quickHead:true,smooth:true,joinHead:true,multi:true,early:true,stream:true,continuous:true,growing:true})
   await room.job.pending
   assert.equal(sent.ticket,ticket)
   assert.equal(sent.flow,1)
   assert.equal(sent.quickHead,true)
   assert.equal(sent.smooth,true)
+  assert.equal(sent.joinHead,true)
   assert.equal(room.prepared,null)
 })
 

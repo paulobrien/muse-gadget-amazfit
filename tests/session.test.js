@@ -37,36 +37,15 @@ test('prepare once only on confirmed Speak',()=>{
   assert.equal(n,1)
 })
 
-test('Chat defaults off, preserves either choice and flags unavailable storage',()=>{
-  let value, fail=false, current
-  const io={erase:()=>true,awake(){},now:()=>0,
-    readChat(){if(fail)throw Error('read');return value},
-    saveChat(enabled){if(fail)throw Error('write');value=enabled;return true}}
-  function reopen(){
-    const app=createSession(io,s=>{current=s})
-    app.open()
-    return app
+test('neither model restores the old Chat preference or exposes a toggle',()=>{
+  for (const active of [true,false]) {
+    let reads=0
+    const d=rig(active,{readChat(){reads++;return true}})
+    assert.equal(reads,0)
+    assert.equal(d.state.chat,undefined)
+    assert.equal(d.app.toggleChat,undefined)
+    d.app.close()
   }
-  let app=reopen()
-  assert.equal(current.chat,false)
-  app.toggleChat()
-  assert.equal(value,true)
-  app.close()
-  app=reopen()
-  assert.equal(current.chat,true)
-  app.toggleChat()
-  assert.equal(value,false)
-  app.close()
-  fail=true
-  app=reopen()
-  assert.equal(current.chat,false)
-  app.toggleChat()
-  assert.equal(current.chat,true)
-  assert.equal(current.error,'Setting not saved')
-  fail=false
-  app.toggleChat()
-  assert.equal(current.error,'')
-  app.close()
 })
 
 function rig(activeVoice=false,options={}) {
@@ -693,7 +672,6 @@ test('early playback defaults on, plays the tail once and never promotes a broke
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
   for(const mode of ['fast','wait','cancel','bad first','bad ending','missing','stop','timeout']) {
     const d=rig(), files=new Map(), telemetry=[]
-    assert.equal(d.state.chat,false)
     d.ready()
     let release, aborts=0
     d.read=()=>new ArrayBuffer(d.file)
@@ -859,7 +837,7 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
   const {phoneRequest,phoneResponse}=await import('../lib/audio-wire.js')
   const {checksum,VOICE_FILE,partFile}=await import('../lib/voice.js')
   const {PLAY_FILE,NEXT_FILE}=await import('../lib/session.js')
-  for (const mode of ['long','short','response','late','starved','storage','prepare','reject','corrupt','close','stop']) {
+  for (const mode of ['large','short read','damaged copy','long','short','speech','response','late','starved','storage','prepare','reject','corrupt','close','stop']) {
     const d=rig(true), files=new Map(), player=device()
     const reports=[]
     d.reportTiming=r=>reports.push(r)
@@ -875,7 +853,8 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
     d.appendVoice=()=>assert.fail('one verified batch per file')
     d.eraseReply=()=>files.clear()
     d.size=path=>path ? files.get(path)?.byteLength || 0 : d.file
-    const raw=[1,2,3].map(k=>Buffer.concat(Array.from({length:110},()=>Buffer.from([0,0,0,1,0,0,0,0,k]))))
+    const large=['large','short read','damaged copy'].includes(mode)
+    const raw=[1,2,3].map(k=>Buffer.concat(Array.from({length:large?1000:110},()=>Buffer.from([0,0,0,1,0,0,0,0,k]))))
     d.request=async data=>{
       if (data.op==='start') {
         assert.equal(data.smooth,1)
@@ -885,11 +864,11 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
       const m=phoneRequest(data)
       if (m.op==='put') return phoneResponse(m,m.at ? {waiting:true} : {next:m.chunk.length})
       const i=m.part, bytes=raw[i]
-      if (i===2) await new Promise(resolve=>{resume=resolve})
+      if (i===2 && !m.at) await new Promise(resolve=>{resume=resolve})
       const crc=mode==='corrupt' && i===2 ? 1 : checksum(0,bytes)
       const response=mode==='response' && i===0
-      return phoneResponse(m,{at:0,part:i,ms:2200,more:i!==2,growing:true,rawSize:bytes.length,
-        chunk:bytes.toString('base64'),seal:{bytes:bytes.length,crc,response,join:!response && i<2,longPause:mode!=='short'}})
+      return phoneResponse(m,{at:m.at,part:i,ms:2200,more:i!==2,growing:true,rawSize:bytes.length,
+        chunk:bytes.toString('base64').slice(m.at,m.at+m.limit),seal:{bytes:bytes.length,crc,response,join:!response && i<2,longPause:mode!=='short' && mode!=='speech',noTrim:mode==='speech' && i<2}})
     }
     d.app.muse()
     await flush()
@@ -955,7 +934,7 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
       d.advance(100)
       start(path)
       const joined=mode==='late' ? raw[2].subarray(45) :
-        Buffer.concat([raw[1].subarray(mode==='response'?0:mode==='short'?18:45),raw[2]])
+        Buffer.concat([raw[1].subarray(mode==='response' || mode==='speech'?0:mode==='short'?18:45),raw[2]])
       assert.deepEqual(Buffer.from(files.get(path)),joined)
       assert.match(d.state.timing.player,/100 ms$/)
       if (mode==='close' || mode==='stop') {
@@ -972,7 +951,31 @@ test('Active plays already downloaded neighbours once, replays locally and keeps
     assert.deepEqual(Buffer.from(files.get(VOICE_FILE)),raw[0])
     assert.deepEqual(Buffer.from(files.get(partFile(0))),raw[1])
     assert.deepEqual(Buffer.from(files.get(partFile(1))),raw[2])
-    if (mode==='long' || mode==='short' || mode==='late') {
+    if (large) {
+      d.request=()=>assert.fail('Replay must stay local')
+      d.readChunk=(pos,n,path)=>{
+        assert.ok(n<=4096)
+        const data=files.get(path).slice(pos,pos+n)
+        if (path===PLAY_FILE && mode==='short read') return data.slice(1)
+        if (path===PLAY_FILE && mode==='damaged copy') new Uint8Array(data)[0]^=1
+        return data
+      }
+      d.appendVoice=(data,offset,path)=>{
+        assert.equal(path,PLAY_FILE)
+        assert.equal(files.get(path).byteLength,offset)
+        files.set(path,Uint8Array.from(Buffer.concat([Buffer.from(files.get(path)),Buffer.from(data)])).buffer)
+      }
+      d.app.main()
+      if (mode==='large') {
+        start(PLAY_FILE)
+        assert.deepEqual(Buffer.from(files.get(PLAY_FILE)),Buffer.concat(raw))
+        player.emit('COMPLETE')
+        assert.equal(d.state.phase,'ready')
+        assert.equal(d.state.timing.player,'Joined 2')
+      } else start(VOICE_FILE)
+      assert.equal(reports.length,2)
+    }
+    if (mode==='long' || mode==='short' || mode==='speech' || mode==='late') {
       d.request=()=>assert.fail('local Replay')
       d.app.main()
       start(PLAY_FILE)

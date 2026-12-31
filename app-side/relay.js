@@ -561,7 +561,7 @@ export async function relay(msg) {
     if (msg.size > MAX_QUESTION || msg.size < 1) return {error:'Clip size'}
     const chat=msg.chat===true && msg.early===true && msg.multi===true && msg.binary===1
     if (msg.previous!=null && (!chat || !conversation || conversation.id!==msg.previous)) return {error:'Chat ended'}
-    flight = {id:msg.id,overlap,quickHead:msg.quickHead===1,smooth:msg.smooth===1,flow:msg.flow===1 && msg.binary===1,chat,previous:msg.previous!=null ? conversation.job : null,binary:msg.binary===1,adaptive:msg.adaptive===true, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
+    flight = {id:msg.id,overlap,quickHead:msg.quickHead===1,smooth:msg.smooth===1,joinHead:msg.joinHead===1,flow:msg.flow===1 && msg.binary===1,chat,previous:msg.previous!=null ? conversation.job : null,binary:msg.binary===1,adaptive:msg.adaptive===true, size:msg.size, encoded:4*Math.ceil(msg.size/3), audio:'', offset:0, part:0,
       lean:msg.binary===1 && msg.compact===1 && msg.lean===1, recordKbps:msg.recordKbps,
       queue:[], remote:0, compact:msg.compact===1, stream:msg.stream===true,continuous:msg.stream===true && msg.continuous===true,
       multi:msg.multi===true && msg.early===true,
@@ -611,7 +611,7 @@ export async function relay(msg) {
       }
     }
     const start = Date.now()
-    const result = await post('/turn',key,{audio:f.audio,...(f.overlap ? {upload:f.id} : {}),...(f.flow && f.multi ? {flow:1,...(f.quickHead ? {quickHead:true,...(f.smooth ? {smooth:true} : {})} : {})} : {}),...(f.chat ? {chat:true,previous:f.previous} : {}),...(f.adaptive ? {adaptive:true} : {}),stream:f.stream,continuous:f.continuous,growing:f.growing,...(f.early ? {early:true} : {}),...(f.early && f.multi ? {multi:true} : {})})
+    const result = await post('/turn',key,{audio:f.audio,...(f.overlap ? {upload:f.id} : {}),...(f.flow && f.multi ? {flow:1,...(f.quickHead ? {quickHead:true,...(f.smooth ? {smooth:true,...(f.joinHead ? {joinHead:true} : {})} : {})} : {})} : {}),...(f.chat ? {chat:true,previous:f.previous} : {}),...(f.adaptive ? {adaptive:true} : {}),stream:f.stream,continuous:f.continuous,growing:f.growing,...(f.early ? {early:true} : {}),...(f.early && f.multi ? {multi:true} : {})})
     f.audio = ''
     f.job = result.id
     if (f.job && f.chat && result.chat!==true) {

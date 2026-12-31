@@ -16,18 +16,6 @@ function size(path = FILE) {
   } catch (_) { return 0 }
 }
 
-// One watch-local setting. Leave it alone when clearing a recording or reply.
-const CHAT_PREF='muse-chat.bin'
-function readChat() {
-  if (size(CHAT_PREF)!==1) return undefined
-  const value=new Uint8Array(readFileSync({path:CHAT_PREF}))[0]
-  return value===1 ? true : value===0 ? false : undefined
-}
-function saveChat(enabled) {
-  writeFileSync({path:CHAT_PREF,data:new Uint8Array([enabled ? 1 : 0]).buffer})
-  return readChat()===enabled
-}
-
 function eraseFile(path) {
   try {
     if (!statSync({ path })) return true
@@ -81,7 +69,7 @@ import { watchPortrait } from '../lib/outfit'
 let session, render, stopSync
 Page(BasePage({
   build() {
-    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.speakAgain(), level => session.volume(level), () => session.toggleChat())
+    render = buildView(() => session.main(), () => session.remove(), () => session.phone(), () => session.muse(), () => session.speakAgain(), level => session.volume(level))
     let vibrator
     session = createSession({
       prompt() {
@@ -91,15 +79,15 @@ Page(BasePage({
       recorder: () => create(id.RECORDER),
       player: () => create(id.PLAYER),
       opus: codec.OPUS, activeVoice,
-      size, erase, eraseReply, awake, readChat, saveChat,
+      size, erase, eraseReply, awake,
       request: (data, options) => this.request(data, options),
       checkLink: activeVoice ? () => this.request({op:'setup',begin:false},{timeout:8000}) : null,
       showSetup: () => replace({url:'page/setup'}),
       reportTiming: fields => this.request({op:'timing',...fields},{timeout:3500}).catch(()=>{}),
       preflight: () => this.request({op:'preflight',flow:1},{timeout:3000}).catch(()=>{}),
       read: (path = FILE) => readFileSync({ path }),
-      readChunk(position,length) {
-        const fd=openSync({path:FILE,flag:O_RDONLY})
+      readChunk(position,length,path=FILE) {
+        const fd=openSync({path,flag:O_RDONLY})
         if (fd<0) throw Error('Cannot open clip')
         try {
           const buffer=new ArrayBuffer(length)

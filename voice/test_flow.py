@@ -152,6 +152,44 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verify(self,parts,tone*10000),[4000,6000])
         self.assertFalse(any(p.get('seal',{}).get('join') for p in parts))
 
+    def test_join_head_keeps_every_packet_without_silence(self):
+        import audio as opus
+        import math
+        import struct
+        source = b''.join(struct.pack('<h', int(8000*math.sin(2*math.pi*315*i/24000)))
+                          for i in range(24000*10))
+        for step in (40, 180, 990, 20000):
+            parts, pending = [], bytearray()
+            with server.response_files(parts.append,10,True,True,True,True) as f:
+                for i in range(0,len(source),step*48):
+                    pending.extend(source[i:i+step*48])
+                    f.push(pending)
+                f.boundary(pending)
+            files, raw = [], b''
+            for p in parts:
+                raw += base64.b64decode(p['audio'])
+                if 'seal' in p:
+                    seal = p['seal']
+                    self.assertEqual((seal['bytes'],seal['crc']),(len(raw),zlib.crc32(raw)))
+                    if not files:
+                        self.assertTrue(seal['join'] and seal['noTrim'])
+                        self.assertNotIn('longPause',seal)
+                    else:
+                        self.assertTrue(seal['response'])
+                        self.assertNotIn('join',seal)
+                    files.append(raw)
+                    raw = b''
+            self.assertEqual(len(files),2)
+            with server.encoder(10) as enc:
+                self.assertEqual(b''.join(files),enc(source+bytes(960)))
+            decoded=[opus.decode(data) for data in files]
+            self.assertEqual(sum(map(len,decoded)),len(source)+960)
+            self.assertTrue(all(server.pcm_rms(d[:100*48])>500 for d in decoded))
+        probes=[]
+        probes.append(server.turn(dict(streamTest=True,early=True,multi=True,flow=1,
+                            quickHead=True,smooth=True,joinHead=True,replyKbps=10),probes.append))
+        self.assertEqual(sum(p.get('seal',{}).get('noTrim',False) for p in probes),1)
+
     def test_only_short_opener_takes_a_short_second_gap(self):
         tone=b'\x40\x20'*24
         pending=bytearray((tone*2200 + bytes(200*48)) +

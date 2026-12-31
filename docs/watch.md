@@ -4,19 +4,13 @@ Start with [installation](../README.md#install-and-test). Earlier version number
 
 Keep the phone nearby with an internet connection. The watch records questions up to 30 seconds, shows timing and transfer speeds, and can start playing replies at a suitable pause. Tap the avatar for sparkles. The side lights indicate listening, thinking and playback.
 
-## Voice controls in 0.5.12
+## Voice controls in 0.7.6
 
 Tap **Speak** to record and **Stop & send** when you finish. **Cancel** discards the take. After 30 seconds the watch stops recording and sends the question. After playback, **Speak** starts another recording immediately and removes the previous question and reply. **Replay** plays the saved answer from the start. **Done** discards it and returns to the home screen.
 
-With a relay supporting follow-up cues, **Your turn** and a short vibration can indicate an invitation to respond. This is a hint. The microphone stays off until you tap **Speak**. With **Chat off**, each recording starts a new call.
+With a relay supporting follow-up cues, **Your turn** and a short vibration can indicate an invitation to respond. This is a hint. The microphone stays off until you tap **Speak**. Every question starts a new voice call. The watch ignores older Chat preferences and no longer shows a toggle or countdown. Muse may still remember context between calls.
 
-### Conversation Mode
-
-On the home screen, look below **Speak**, to the right of **Link phone**. Tap **Chat off** to switch to **Chat on**. The watch remembers your choice. With no saved setting, Chat starts off. **Setting not saved** means the change only applies until the app closes.
-
-After playback, **Chat open** or **Your turn** counts down from 12 seconds. Tap **Speak** during the countdown to record a follow-up on the same call, then tap **Stop & send**. The microphone stays off between questions. **Replay**, **Done**, expiry or leaving the page ends the conversation. A later **Speak** starts a new call. A dropped or expired session can show **Chat ended**. The app never resubmits that question automatically. Chat can use more container time. The relay limits one conversation to five minutes.
-
-To check continuity, ask Muse to remember a made-up colour for this call and ask which colour you chose during the countdown. Then let the next countdown end. Check that no recording starts and **Replay** still plays the last reply.
+On Active 3 Premium, **Replay** combines compatible files from the same response locally. **Joined 2** means two player restarts were avoided. A new Muse response still starts separately. A failed join falls back to the original files.
 
 Before asking Muse, the watch looks at activity flags in complete mono SILK or hybrid Opus packets. It keeps at least 360 ms before the first active packet and 480 ms after the last where available. It only removes a quiet edge if doing so saves at least 300 ms. It preserves every pause between active packets and keeps the original file for local playback. If the recording has under 320 ms of flagged activity, an unsupported packet mode or inconsistent framing, the whole recording is used. Quiet speech can be misclassified. The upload is a range of the original bytes with no re-encoding.
 

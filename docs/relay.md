@@ -265,6 +265,8 @@ Both authenticated streamTest probes should return replyKbps equal to 10 on engi
 
 ## Engine 28 and watch 0.5.0
 
+These conversation controls remain available to older clients. Starting with 0.7.6 the watch omits both chat and previous, even when the old preference was enabled.
+
 The watch always requests Fast multipart playback. Conversation Mode also requests chat on the first turn. The linked phone maps the local turn number to an opaque job ID. The next request carries that ID as previous. A successful turn rotates the handle. The Worker verifies ownership and rejects a stale continuation. The pinned SDK keeps one admitted call alive in the container with paced silence between recordings. A fresh call never silently substitutes for a failed continuation.
 
 The phone posts ready, speak and done to /conversation. After each reply the engine allows up to 75 seconds for playback, then 16 seconds from ready for a 12-second watch countdown and transport overhead. Speak reserves up to 60 seconds for recording and upload. A five-minute deadline covers the entire call. A lost watch, Worker eviction or a provider ending the call can interrupt Chat. No conversation ID or transcript goes into timing history.

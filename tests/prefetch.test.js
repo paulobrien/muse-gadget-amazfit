@@ -44,6 +44,7 @@ async function simulate({activeVoice=false,profile=null,response=false,finished=
         if (activeVoice) {
           assert.equal(JSON.parse(body).quickHead,true)
           assert.equal(JSON.parse(body).smooth,true)
+          assert.equal(JSON.parse(body).joinHead,true)
           assert.equal(typeof hint,'number')
           assert.equal(JSON.parse(body).upload,hint)
         } else assert.equal(JSON.parse(body).upload,undefined)

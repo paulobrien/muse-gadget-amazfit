@@ -2,7 +2,7 @@
 
 Ask your Muse a question on an **Amazfit Active 3 Premium** or **Bip Max** and hear the reply through the watch speaker. Your avatar and outfits sync from Muse. One phone running Zepp and Muse is enough. You can turn the PC off after pairing.
 
-**Developer preview · 0.7.0**. Previous versions played real replies on both models. Active 3 Premium is the primary target for the [0.7.0 audio trial](docs/streaming.md). The new Cloudflare button and desktop setup still need a first run together on a fresh account. You host your own relay and pay for its usage. No ESP32 is required.
+**Developer preview · 0.7.6**. Previous versions played real replies on both models. Active 3 Premium is the primary target for the [audio trials](docs/streaming.md). Version 0.7.6 removes the Chat switch and combines compatible clips for replay. The installation codes below still point to their labelled releases. The new Cloudflare button and desktop setup still need a first run together on a fresh account. You host your own relay and pay for its usage. No ESP32 is required.
 
 [Install and test](#install-and-test) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Contribute](#contribute) · [Add another watch](#add-another-watch)
 
@@ -72,7 +72,7 @@ Start the Windows setup tool. The first launch installs its Python dependencies 
 
 End any active Muse call. Tap **Speak**, ask a short question and tap **Stop & send**. The watch automatically sends at 30 seconds. A reply through the speaker confirms the whole link, even if the phone's Devices list is empty. This is a real Muse request and may appear in your history.
 
-Tap **Replay** to hear it again or **Done** to clear it. Enable **Chat** before a question to keep a call open briefly for follow-ups. Keep Zepp connected and the phone online for calls and outfit changes.
+Tap **Replay** to hear it again or **Done** to clear it. Tap **Speak** again for a follow-up. From 0.7.6 each question starts a fresh voice call. Keep Zepp connected and the phone online for calls and outfit changes.
 
 ## Troubleshooting
 

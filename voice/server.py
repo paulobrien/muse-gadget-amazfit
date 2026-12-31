@@ -156,7 +156,7 @@ class EarlyFile(GrowingFile):
 
 
 @contextmanager
-def response_files(emit, kbps, flow=False, quick=False, smooth=False):
+def response_files(emit, kbps, flow=False, quick=False, smooth=False, join_head=False):
     # Drop each encoder as soon as its file closes. No limit on the number
     # of responses and no native state retained for previous responses.
     with ExitStack() as stack:
@@ -164,6 +164,7 @@ def response_files(emit, kbps, flow=False, quick=False, smooth=False):
         if flow:
             files.quick = quick
             files.smooth = quick and smooth
+            files.join_head = files.smooth and join_head
         yield files
 
 
@@ -223,14 +224,19 @@ class ResponseFiles(EarlyFile):
 class FlowFiles(ResponseFiles):
     """Look for word gaps without waiting for the entire answer or restarting
     the player at arbitrary time intervals. Only complete Opus files play."""
-    quick = smooth = False
+    quick = smooth = join_head = False
 
-    def quiet_cut(self, audio, cut, long_pause):
+    def packet_cut(self, audio, cut, long_pause=None):
         # Seal a complete range of packets without flushing or restarting
         # the encoder. Concatenating marked neighbours is byte-identical
-        # to encoding one file. Leave 120 or 200 ms of quiet on the right.
+        # to encoding one file. Only quiet cuts reserve 120 or 200 ms
+        # on the right. A forced opening must retain every speech packet.
         part = self.take(audio, cut, final=False)
-        part['seal'] = {'bytes': self.length, 'crc': self.crc, 'join': True, 'longPause': long_pause}
+        part['seal'] = {'bytes': self.length, 'crc': self.crc, 'join': True}
+        if long_pause is None:
+            part['seal']['noTrim'] = True
+        else:
+            part['seal']['longPause'] = long_pause
         self.file_ms = self.length = self.crc = 0
         self.voiced = False
         self.audible = True  # the next voiced frame is already in the retained audio
@@ -269,7 +275,7 @@ class FlowFiles(ResponseFiles):
                         cut = (i-(10 if long_pause else 6))*960
                         at = self.file_ms + cut//48
                         if at >= minimum and (not opening or at <= 4000):
-                            self.quiet_cut(audio, cut, long_pause)
+                            self.packet_cut(audio, cut, long_pause)
                             break
                     cut = (i-half)*960
                     at = self.file_ms + cut//48
@@ -286,7 +292,10 @@ class FlowFiles(ResponseFiles):
                     # 400 ms of the successor. Prefer the later cut on ties.
                     edge = min(range(40, 3, -1), key=lambda j: (
                         sum(levels[j-2:j+2]), sum(levels[j-1:j+1])))
-                    self.close_at(audio, edge*960)
+                    if self.join_head:
+                        self.packet_cut(audio, edge*960)
+                    else:
+                        self.close_at(audio, edge*960)
                 else:
                     self.emit(self.take(audio, 800*48, final=False))
                     del audio[:800*48]
@@ -569,7 +578,7 @@ def register(device, vm, metrics=None):
 async def voice_turn(link, node, pcm, metrics, speed=1, emit=None, continuous=False, growing=False, early=False, kbps=18, multi=False):
     if growing and continuous and emit and early and multi:
         with response_files(None, kbps, metrics.get('flow') is True, metrics.get('quickHead') is True,
-                            metrics.get('smooth') is True) as files:
+                            metrics.get('smooth') is True, metrics.get('joinHead') is True) as files:
             return await _voice_turn(link, node, pcm, metrics, speed, emit, continuous, None, files=files)
     if growing and continuous and emit and early:
         with encoder(kbps) as packets, encoder(kbps) as second:
@@ -884,10 +893,13 @@ def turn(payload, emit=None):
         # Admin transport test. No device identity, network call or user audio.
         if payload.get('early') is True and payload.get('multi') is True:
             if payload.get('flow') == 1:
-                with response_files(emit,kbps,True,payload.get('quickHead') is True,payload.get('smooth') is True) as clips:
+                with response_files(emit,kbps,True,payload.get('quickHead') is True,payload.get('smooth') is True,
+                                    payload.get('joinHead') is True) as clips:
                     tone=b'\x40\x20'*24
                     pcm=bytearray(tone*2000 + bytes(400*48) + tone*3200 + bytes(400*48) + tone*4000)
-                    if clips.smooth:
+                    if clips.join_head:
+                        pcm = bytearray(tone*10000)
+                    elif clips.smooth:
                         pcm = bytearray((tone*3000 + bytes(400*48))*3 + tone*3000)
                     elif payload.get('quickHead') is True:
                         pcm = bytearray(tone*10000)
@@ -914,7 +926,7 @@ def turn(payload, emit=None):
             time.sleep(0.5)
             return {**clips.take(pcm, len(pcm)), 'replyKbps': kbps}
     if payload.get('health') is True:
-        return {'version':37}
+        return {'version':38}
     if 'previewFrame' in payload:
         try:
             return preview_frame(payload['previewFrame'])
@@ -950,6 +962,8 @@ def turn(payload, emit=None):
             metrics['quickHead'] = True
             if payload.get('smooth') is True:
                 metrics['smooth'] = True
+                if payload.get('joinHead') is True:
+                    metrics['joinHead'] = True
     chat_key = payload.get('chatKey')
     if chat_key:
         if not (emit and pcm and payload.get('multi') and len(chat_key)==64):
