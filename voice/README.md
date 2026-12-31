@@ -2,6 +2,10 @@
 
 This directory is the self-contained source for a single-owner Cloudflare deployment. The [watch installer and full setup instructions](https://github.com/paulobrien/muse-gadget-amazfit#install-and-test) live in the main project. Cloudflare copies only the relay when you use the button.
 
+**Status** · Community preview. A fresh deployment with the setup wizard still needs end-to-end testing. Hosting can incur charges. [Privacy and removal](https://github.com/paulobrien/muse-gadget-amazfit#privacy-and-data) cover the data you need to manage.
+
+## Get started
+
 1. Check that you have [Workers Paid](https://developers.cloudflare.com/containers/platform/pricing/), Containers and R2. Set up one new deployment per watch.
 2. Run `Setup.cmd` here on Windows with Git, PowerShell 7 and Python 3.13 with Tk and the launcher. Generate one key, copy it to your password manager, then choose **Open Deploy to Cloudflare**.
 3. Create a fresh private bucket and set the Worker secret `RELAY_KEYS` to that key. Never commit it. Use the original value on every update. Apply a 30-day expiry to `v1/idle/`.

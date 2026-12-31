@@ -2,9 +2,20 @@
 
 Ask your Muse a question on an **Amazfit Active 3 Premium** or **Bip Max** and hear the reply through the watch speaker. Your avatar and outfits sync from Muse. One phone running Zepp and Muse is enough. You can turn the PC off after pairing.
 
-**Developer preview · 0.7.6**. Previous versions played real replies on both models. Active 3 Premium is the primary target for the [audio trials](docs/streaming.md). Version 0.7.6 removes the Chat switch and combines compatible clips for replay. The installation codes below still point to their labelled releases. The new Cloudflare button and desktop setup still need a first run together on a fresh account. You host your own relay and pay for its usage. No ESP32 is required.
+**Status** · Developer preview 0.7.6. Earlier builds played replies on both watches. The Active 3 Premium is the primary [audio test device](docs/streaming.md). A full installation using the Cloudflare button and desktop wizard together on a fresh account still needs testing.
 
-[Install and test](#install-and-test) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Contribute](#contribute) · [Add another watch](#add-another-watch)
+**Unofficial.** This app is independent of Meta, Amazfit, Zepp Health and Cloudflare. You need a Windows PC for setup and your own paid Cloudflare relay. No ESP32 is required. For the separate Waveshare firmware see [Muse Gadget](https://github.com/paulobrien/muse-gadget#get-started).
+
+![Simulated Active 3 Premium setup showing Set up your relay, Link your phone and Phone linked](docs/setup-preview.png)
+
+[Install and test](#install-and-test) · [Use](#use) · [How it works](#how-it-works) · [Privacy](#privacy-and-data) · [Troubleshooting](#troubleshooting) · [Develop](#develop) · [Deploy](#deploy) · [Known limits](#known-limits) · [Contribute](#contribute) · [Add another watch](#add-another-watch) · [Licence](#licence)
+
+## What it does
+
+- Record a question on your watch and hear Muse through the watch speaker.
+- Replay the last reply or start a fresh call for a follow-up.
+- Show your Muse’s portrait and cache available animations.
+- Check for outfit changes while the app is closed, subject to Zepp’s background limits.
 
 ## Install and test
 
@@ -72,7 +83,25 @@ Start the Windows setup tool. The first launch installs its Python dependencies 
 
 End any active Muse call. Tap **Speak**, ask a short question and tap **Stop & send**. The watch automatically sends at 30 seconds. A reply through the speaker confirms the whole link, even if the phone's Devices list is empty. This is a real Muse request and may appear in your history.
 
+## Use
+
 Tap **Replay** to hear it again or **Done** to clear it. Tap **Speak** again for a follow-up. From 0.7.6 each question starts a fresh voice call. Keep Zepp connected and the phone online for calls and outfit changes.
+
+## How it works
+
+`Watch ↔ Bluetooth ↔ Zepp companion ↔ HTTPS ↔ your Cloudflare Worker ↔ Muse SDK container ↔ Muse`
+
+- **Watch** records Opus audio. The companion sends the finished question and buffers reply files while the watch plays earlier ones. The relay looks for pauses between parts. Playback can wait for the full response when there is no suitable break. See [controls and transfers](docs/watch.md) and [streaming experiments](docs/streaming.md).
+- **Relay** runs one owner per deployment. A Durable Object checks the approved phone and stores encrypted Muse device credentials. A separate container runs the Linux SDK and sleeps after 90 seconds of inactivity. The Windows Bluetooth step gives this relay its own gadget identity.
+- **Avatar**. The phone can fetch a still before the full animation arrives. The watch crops one frame at a time and keeps the last working outfit. On Bip Max, 0.6.1 uses native 224-pixel frames to keep neighbouring arms out of view. See [known limitations and planned work](BACKLOG.md).
+
+## Privacy and data
+
+The watch requests microphone access to record a question, device information for the model and layout, and alarms for scheduled avatar checks. The PC uses Bluetooth to advertise the temporary gadget during setup.
+
+The phone and relay process speech, and Muse receives it. The relay keeps timing summaries for up to 500 turns or 30 days. It does not archive recordings or transcripts. The watch retains replay audio until cleared or replaced. Artwork is cached separately on the watch, phone and in private R2. See [hosting and recovery](docs/public-install.md).
+
+Use **Done** to clear a reply. Removing the mini app in Zepp leaves your relay and any Cloudflare charges in place. Follow the [retirement steps](docs/public-install.md) to revoke access and remove the dedicated resources. Your Muse history is separate.
 
 ## Troubleshooting
 
@@ -84,18 +113,9 @@ Tap **Replay** to hear it again or **Done** to clear it. Tap **Speak** again for
 | Muse cannot find the PC | Check Windows Bluetooth and community devices. Use the [Bluetooth guide](docs/windows-bluetooth.md) if the adapter cannot advertise. |
 | Old outfit or failed hourly check | Leave the app open on **Speak** near the phone. Background sync can cache files on the phone while the watch is asleep. The last scheduled result appears below the buttons. |
 
-## How it works
+## Develop
 
-`Watch ↔ Bluetooth ↔ Zepp companion ↔ HTTPS ↔ your Cloudflare Worker ↔ Muse SDK container ↔ Muse`
-
-- **Watch** records Opus audio. The companion sends the finished question and buffers reply files while the watch plays earlier ones. The relay looks for pauses between parts. Playback can wait for the full response when there is no suitable break. See [controls and transfers](docs/watch.md) and [streaming experiments](docs/streaming.md).
-- **Relay** runs one owner per deployment. A Durable Object checks the approved phone and stores encrypted Muse device credentials. A separate container runs the Linux SDK and sleeps after 90 seconds of inactivity. The Windows Bluetooth step gives this relay its own gadget identity.
-- **Privacy**. The phone and relay process speech, and Muse receives it. The relay keeps timing summaries for up to 500 turns or 30 days. It does not archive recordings or transcripts. The watch retains replay audio until cleared or replaced. Artwork is cached separately on the watch, phone and in private R2. See [hosting and recovery](docs/public-install.md).
-- **Avatar**. The phone can fetch a still before the full animation arrives. The watch crops one frame at a time and keeps the last working outfit. On Bip Max, 0.6.1 uses native 224-pixel frames to keep neighbouring arms out of view. See [known limitations and planned work](BACKLOG.md).
-
-## Contribute
-
-Fork [the watch repository](https://github.com/paulobrien/muse-gadget-amazfit), create a branch from `main` and keep each PR focused on one change. Use the tools in step 1. From your fork, run the offline tests and check both packages.
+Use the tools in step 1. The app targets Zepp OS API 4.2.0 with a minimum of 3.0.0 and uses ZML 0.0.50. The watch and companion run on Zepp. The relay uses the Linux Muse SDK. Run the offline tests and check both packages from the repository root.
 
 ```powershell
 npm ci --ignore-scripts
@@ -106,7 +126,17 @@ npm run build:bip
 npm run check:bip
 ```
 
-For relay changes, run the [additional checks](docs/public-install.md#test-the-template). Open a pull request against `paulobrien/muse-gadget-amazfit:main`. Explain how to reproduce the problem, what changed, the commands you ran and which models and firmware you tested. Include a cropped or synthetic screenshot for UI changes. Identify anything you could only simulate.
+## Deploy
+
+Follow [step 3](#3-deploy-your-own-relay) for a new relay. Keep the original key for [updates and recovery](docs/public-install.md). Generate a fresh [watch preview](#2-install-muse-on-the-watch) for the model you’re testing. Deploying the relay alone leaves the installed app unchanged.
+
+## Known limits
+
+Recordings stop at 30 seconds. Longer replies can pause between files. Background checks can be delayed, and an outfit cached on the phone may appear only after opening the watch app. The desktop pairing step needs a Bluetooth adapter that can advertise. See the [backlog](BACKLOG.md).
+
+## Contribute
+
+Fork [the watch repository](https://github.com/paulobrien/muse-gadget-amazfit), branch from `main` and keep each PR focused on one change. For relay changes, run the [additional checks](docs/public-install.md#test-the-template). Open a pull request against `paulobrien/muse-gadget-amazfit:main`. Explain how to reproduce the problem, what changed, the commands you ran and which models and firmware you tested. Include a cropped or synthetic screenshot for UI changes. Identify anything you could only simulate.
 
 Keep relay addresses, tokens, QR codes, link codes, account details, personal artwork, recordings and build outputs out of commits, logs and screenshots. You can run the automated tests without a Muse call.
 
@@ -115,7 +145,7 @@ Keep relay addresses, tokens, QR codes, link codes, account details, personal ar
 1. Find the exact regional `deviceSource` values, screen dimensions and API level in the [Zepp device list](https://docs.zepp.com/docs/reference/related-resources/device-list/). Check that your firmware supports recording, speaker playback, Bluetooth messaging and the APIs used by the app.
 2. Copy the nearest [app.json target](app.json) using the [manifest guide](https://docs.zepp.com/docs/reference/app-json/). Use the actual `designWidth` and platform IDs. Preserve the existing targets. Add model-specific settings and companion entry points under `setting/` and `app-side/` with separate storage keys. Update the model checks in `app-side/endpoint-config.js` and `lib/relay-settings.js`.
 3. Fit the setup and main screens in `page/setup.js` and `lib/view.js`. Check safe margins, font sizes, the status bar, touch targets, volume gestures and all 12 avatar frames. Copy the closest asset layout, add your preview label and assets to `scripts/zeus.js`, then extend `scripts/check-build.ps1`, the npm scripts and tests.
-4. Install a preview on real hardware. Test a cold launch, both approvals, a short question, a multi-part reply, replay, chat, a reopened avatar and an hourly check. Report the exact model, firmware and which steps passed in your PR. Keep untested variants marked experimental.
+4. Install a preview on real hardware. Test a cold launch, both approvals, a short question, a multi-part reply, replay, a follow-up question, a reopened avatar and an hourly check. Report the exact model, firmware and which steps passed in your PR. Keep untested variants marked experimental.
 
 ## Licence
 
